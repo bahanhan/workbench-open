@@ -1,0 +1,22 @@
+{
+  "name": "workbench-open",
+  "version": "0.1.0",
+  "private": true,
+  "description": "研究生事务工作台 + 学院文件收集器的脱敏示例仓库",
+  "type": "commonjs",
+  "scripts": {
+    "demo": "node demo/seed.js",
+    "start": "node workbench/server.js",
+    "collector": "node scripts/collector-ui.js",
+    "check": "node workbench/server.js --check"
+  },
+  "engines": {
+    "node": ">=24"
+  },
+  "keywords": [
+    "workbench",
+    "collector",
+    "demo"
+  ],
+  "license": "MIT"
+}

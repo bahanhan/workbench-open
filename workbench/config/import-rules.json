@@ -1,0 +1,26 @@
+{
+  "version": 1,
+  "note": "示例初始导入规则：空规则，保证空库启动不报错。正式使用时按自己的源表补充。",
+  "inbox_dir": "sample-data/inbox",
+  "mirror_file": "sample-data/mirror/学生状态总表.xlsx",
+  "report_file": "sample-data/docs/初始导入报告.md",
+  "normalize_rules": [],
+  "derive_rules": [],
+  "columns_special": {},
+  "rules": [
+    {
+      "id": "demo-students",
+      "enabled": true,
+      "priority": 10,
+      "file": "sample-data/inbox/示例学生名单.xlsx",
+      "sheet": "Sheet1",
+      "header_row": 1,
+      "produces": "entities",
+      "entity_type": "student",
+      "key": "student_no",
+      "columns": { "学号": "_key", "姓名": "_name", "学院": "_college" },
+      "fixed": { "category": "graduate", "source_file": "sample-data/inbox/示例学生名单.xlsx" },
+      "note": "示例规则，不执行；正式使用时换成自己的源表"
+    }
+  ]
+}

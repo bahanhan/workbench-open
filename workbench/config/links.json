@@ -1,0 +1,24 @@
+{
+  "links": [
+    {
+      "id": "workbench",
+      "name": "工作台",
+      "url": "http://127.0.0.1:6920/",
+      "group": "本机",
+      "health_check_url": "http://127.0.0.1:6920/",
+      "health_method": "GET",
+      "order": 1,
+      "note": "示例仓库默认入口"
+    },
+    {
+      "id": "collector",
+      "name": "学院文件收集",
+      "url": "http://127.0.0.1:6910/",
+      "group": "本机",
+      "health_check_url": "http://127.0.0.1:6910/",
+      "health_method": "GET",
+      "order": 2,
+      "note": "由 scripts/collector-ui.js 提供"
+    }
+  ]
+}

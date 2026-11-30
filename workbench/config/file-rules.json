@@ -1,0 +1,20 @@
+{
+  "fileWindowDays": 5,
+  "dedupBySha256": true,
+  "collegeSubfolderDefault": false,
+  "matchers": [
+    {
+      "id": "filename_keyword", "type": "filename_contains", "value_from": "task.keywords_json", "enabled": true,
+      "note": "文件名包含任一任务关键词即归属该任务；关键词由用户或 AI 提取待办时填写"
+    },
+    {
+      "id": "time_window", "type": "mtime_within_days", "enabled": true,
+      "note": "只扫描最近 fileWindowDays 天修改的文件"
+    },
+    {
+      "id": "collector_aggregate", "type": "collector_aggregate", "enabled": true,
+      "note": "收集器汇总结果只登记引用，不复制"
+    }
+  ],
+  "note": "示例仓库规则；新增匹配方式＝加一行并在 core/folders.js 注册 handler。"
+}

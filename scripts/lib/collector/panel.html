@@ -1,0 +1,1734 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>学院文件收集</title>
+<style>
+  :root{
+    --bg:#f6f7f9; --card:#fff; --line:#e4e7ec; --text:#1f2937; --dim:#6b7280;
+    --accent:#2563eb; --ok:#16a34a; --warn:#d97706; --danger:#dc2626;
+    --ok-bg:#ecfdf5; --warn-bg:#fffbeb; --dim-bg:#f3f4f6;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;font:14px/1.6 -apple-system,"Segoe UI","Microsoft YaHei",sans-serif;background:var(--bg);color:var(--text)}
+  header{background:var(--card);border-bottom:1px solid var(--line);padding:14px 22px;position:sticky;top:0;z-index:10;
+         display:flex;align-items:center;gap:14px;flex-wrap:wrap}
+  header h1{font-size:17px;margin:0;font-weight:600}
+  header .sp{flex:1}
+  .muted{color:var(--dim);font-size:12.5px}
+  main{max-width:1080px;margin:0 auto;padding:20px 22px 60px}
+  section{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:18px 20px;margin-bottom:18px}
+  section h2{font-size:15px;margin:0 0 14px;font-weight:600;display:flex;align-items:center;gap:8px}
+  section h2 .sp{flex:1}
+  label{display:block;font-size:13px;margin-bottom:5px;color:#374151}
+  input[type=text],input[type=number],select{
+    width:100%;padding:8px 10px;border:1px solid var(--line);border-radius:7px;font:inherit;background:#fff;color:inherit}
+  input:focus,select:focus{outline:2px solid #bfdbfe;border-color:var(--accent)}
+  button{font:inherit;padding:8px 14px;border-radius:7px;border:1px solid var(--line);background:#fff;cursor:pointer;color:inherit}
+  button:hover{background:#f9fafb}
+  button.primary{background:var(--accent);border-color:var(--accent);color:#fff}
+  button.primary:hover{background:#1d4ed8}
+  button.sm{padding:5px 10px;font-size:12.5px}
+  /* 表格收集 ⇄ 文件收集 的切换入口（与 supervisor 面板"/sync"链接同一套观感） */
+  header a.navlink{padding:5px 11px;font-size:12.5px;border-radius:7px;border:1px solid var(--line);
+                   background:#fff;color:var(--text);text-decoration:none;white-space:nowrap}
+  header a.navlink:hover{background:var(--dim-bg);border-color:#d1d5db}
+  button:disabled{opacity:.5;cursor:not-allowed}
+  .row{display:flex;gap:12px;flex-wrap:wrap}
+  .row>*{flex:1;min-width:180px}
+  .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:8px}
+  .chk{display:flex;align-items:center;gap:7px;padding:7px 10px;border:1px solid var(--line);border-radius:7px;cursor:pointer;font-size:13px}
+  .chk:hover{background:#f9fafb}
+  .chk input{margin:0}
+  .drop{border:2px dashed var(--line);border-radius:9px;padding:20px;text-align:center;cursor:pointer;background:#fafbfc}
+  .drop.on{border-color:var(--accent);background:#eff6ff}
+  .task{border:1px solid var(--line);border-radius:9px;padding:14px;margin-bottom:12px}
+  .task h3{margin:0;font-size:14.5px;font-weight:600}
+  .bar{height:7px;background:var(--dim-bg);border-radius:4px;overflow:hidden;margin:9px 0 5px}
+  .bar>i{display:block;height:100%;background:var(--ok);transition:width .3s}
+  .bar>i.part{background:var(--accent)}
+  .chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+  .chip{font-size:12px;padding:3px 9px;border-radius:20px;border:1px solid var(--line);background:#fff}
+  .chip.ok{background:var(--ok-bg);border-color:#a7f3d0;color:#065f46}
+  .chip.no{background:var(--dim-bg);color:var(--dim)}
+  .tag{display:inline-block;font-size:11.5px;padding:2px 8px;border-radius:5px;margin-left:6px;vertical-align:middle}
+  .tag.off{background:var(--dim-bg);color:var(--dim)}
+  .actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
+  .empty{color:var(--dim);text-align:center;padding:22px;font-size:13px}
+  #toast{position:fixed;left:50%;bottom:26px;transform:translateX(-50%);z-index:99;
+          background:#111827;color:#fff;padding:11px 18px;border-radius:9px;font-size:13.5px;opacity:0;
+          transition:opacity .2s, transform .2s;pointer-events:none;max-width:80vw}
+  #toast.show{opacity:1;transform:translateX(-50%) translateY(-4px)}
+  details{border-top:1px solid var(--line);margin-top:12px;padding-top:10px}
+  summary{cursor:pointer;font-size:13px;color:var(--dim)}
+  table{width:100%;border-collapse:collapse;font-size:13px;margin-top:8px}
+  th,td{text-align:left;padding:6px 8px;border-bottom:1px solid var(--line)}
+  th{color:var(--dim);font-weight:500}
+  code{font-family:ui-monospace,Consolas,monospace;font-size:12.5px;background:var(--dim-bg);padding:1px 5px;border-radius:4px}
+  .pend{border:1px solid #fde68a;background:var(--warn-bg);border-radius:8px;padding:11px 13px;margin-bottom:9px;font-size:13px}
+  .warnbox{background:var(--warn-bg);border:1px solid #fde68a;border-radius:8px;padding:10px 13px;font-size:13px;margin-top:10px}
+  .muted.err{color:#dc2626}
+  .muted.warn{color:#b45309}
+  /* 表头预览：行号 | 单元格 | 标记 */
+  .hdr-preview{border:1px solid var(--line);border-radius:8px;overflow:auto;max-height:280px;margin-top:8px}
+  .hdr-preview table{margin:0;font-size:12.5px}
+  .hdr-preview td{border-bottom:1px solid var(--line);vertical-align:top;white-space:nowrap}
+  .hdr-preview tr:last-child td{border-bottom:none}
+  .hdr-preview td.ln{width:44px;color:var(--dim);text-align:right;font-family:ui-monospace,Consolas,monospace;
+                      user-select:none;background:var(--dim-bg)}
+  .hdr-preview td.cells{white-space:normal;word-break:break-word;max-width:620px}
+  .hdr-preview td.mk{width:80px;color:var(--dim);font-size:12px;text-align:right}
+  .hdr-preview tr.is-header{background:#ecfdf5}
+  /* ---- 单位选择 + 合并顺序 ---- */
+  .ord-wrap{display:flex;gap:12px;align-items:flex-start;flex-wrap:wrap}
+  .ord-col{flex:1;min-width:230px}
+  .ord-title{font-size:12px;color:var(--dim);margin-bottom:5px}
+  .ord-list{border:1px solid var(--line);border-radius:8px;background:#fff;min-height:44px;max-height:260px;overflow:auto;padding:4px}
+  .ord-item{display:flex;align-items:center;gap:7px;padding:5px 8px;border-radius:6px;font-size:13px;cursor:pointer;user-select:none}
+  .ord-item:hover{background:#f6f7f9}
+  .ord-item.sel{background:var(--ok-bg);border:1px solid #a7f3d0}
+  .ord-item.cur{background:#eff6ff;border:1px solid #bfdbfe}
+  .ord-item .num{width:18px;height:18px;flex:none;border-radius:50%;background:#eef2f7;color:#475569;
+                 font-size:11px;display:flex;align-items:center;justify-content:center}
+  .ord-item.sel .num{background:#059669;color:#fff}
+  .ord-item .nm{flex:1;min-width:0;word-break:break-all}
+  .ord-item .mv{display:flex;gap:3px;flex:none}
+  .ord-item .mv button{border:none;background:transparent;cursor:pointer;font-size:13px;color:var(--dim);padding:0 3px;line-height:1}
+  .ord-item .mv button:hover{color:var(--fg)}
+  .ord-empty{color:var(--dim);font-size:12.5px;padding:12px 8px;text-align:center}
+  .ord-badge{font-size:11px;padding:1px 6px;border-radius:20px;background:var(--ok-bg);color:#065f46;flex:none}
+  /* ---- 各学院已收文件 ---- */
+  .tsk-group{margin-bottom:14px}
+  .tsk-group>h4{margin:0 0 8px;font-size:13.5px;font-weight:600;display:flex;align-items:center;gap:8px}
+  .tsk-group>h4 .cnt{font-weight:400}
+  /* ---- 已归档任务：视觉上"收起来"了，比在办任务淡一档 ---- */
+  .task.archived{opacity:.76;background:linear-gradient(#fafafa,#f6f7f8)}
+  .task.archived h3{color:#4b5563}
+  .col-item{border:1px solid var(--line);border-radius:8px;margin-bottom:6px;overflow:hidden;background:#fff}
+  .col-head{display:flex;align-items:center;gap:9px;padding:8px 11px;cursor:pointer;user-select:none;font-size:13px}
+  .col-head:hover{background:#f9fafb}
+  .col-head .arrow{color:var(--dim);width:11px;font-size:11px;transition:transform .15s;flex:none}
+  .col-item.open .col-head .arrow{transform:rotate(90deg)}
+  .col-head .cname{font-weight:600}
+  .col-head .sp{flex:1}
+  .col-head .pill{font-size:11.5px;padding:2px 8px;border-radius:20px;flex:none}
+  .pill.ok{background:var(--ok-bg);color:#065f46;border:1px solid #a7f3d0}
+  .pill.no{background:var(--dim-bg);color:var(--dim);border:1px solid var(--line)}
+  .pill.n{background:#eff6ff;color:#1d4ed8;border:1px solid #bfdbfe}
+  .col-body{border-top:1px solid var(--line);display:none;background:#fcfcfd}
+  .col-item.open .col-body{display:block}
+  .frow{display:flex;align-items:center;gap:10px;padding:8px 11px;border-bottom:1px solid var(--line);font-size:12.5px}
+  .frow:last-child{border-bottom:none}
+  .frow .fname{flex:1;min-width:0;word-break:break-all}
+  .frow .fmeta{color:var(--dim);flex:none;font-size:11.5px;text-align:right;line-height:1.4}
+  .frow.missing{background:#fef2f2}
+  .frow .by{font-size:11px;padding:1px 6px;border-radius:4px;background:var(--dim-bg);color:var(--dim);flex:none}
+  .btn-del{flex:none;font-size:12px;padding:3px 9px;border-radius:6px;border:1px solid #fecaca;
+           background:#fff;color:var(--danger);cursor:pointer}
+  .btn-del:hover{background:#fef2f2}
+  .col-agg{padding:7px 11px;font-size:12px;color:var(--dim);background:#fafbfc;border-top:1px dashed var(--line)}
+  .stale{color:#b45309}
+  /* 「彻底忽略」：危险动作，红字描边但低调 */
+  button.danger-ghost{border-color:#fecaca;color:var(--danger);background:#fff}
+  button.danger-ghost:hover{background:#fef2f2}
+  .hdr-preview tr.is-header td{font-weight:600;border-top:1px solid #6ee7b7;border-bottom:1px solid #6ee7b7}
+  .hdr-preview tr.is-header td.mk{color:#047857;font-weight:600}
+  /* 标题行（蓝） / 签名栏（橙） / 数据行（无色）：一眼看清哪几行会被汇总、哪几行会被切掉 */
+  .hdr-preview tr.is-title{background:#eff6ff}
+  .hdr-preview tr.is-title td.mk{color:#1d4ed8;font-weight:600}
+  .hdr-preview tr.is-sign{background:#fff7ed}
+  .hdr-preview tr.is-sign td.mk{color:#c2410c;font-weight:600}
+  .hdr-preview tr.is-data td.mk{color:var(--dim)}
+  label.sub{display:block;font-size:12px;color:var(--dim);margin-bottom:3px}
+</style>
+</head>
+<body>
+<header>
+  <h1 id="hdrTitle">📥 学院文件收集</h1>
+  <span class="muted" id="hdrInfo"></span>
+  <span class="sp"></span>
+  <a class="navlink" id="navSwitch" href="/files">📎 文件收集 →</a>
+  <span class="muted" id="hdrTime"></span>
+  <button class="sm" id="btnRefresh">刷新</button>
+</header>
+
+<main>
+  <section>
+    <h2>任务列表 <span class="sp"></span><span class="muted" id="taskCount"></span></h2>
+    <div id="tasks"><div class="empty">加载中…</div></div>
+  </section>
+
+  <section>
+    <h2 id="newTaskTitle">新建收集任务</h2>
+    <div class="row">
+      <div><label>任务名称</label><input type="text" id="fName" placeholder="例如：国家奖学金信息收集"></div>
+      <div style="max-width:180px"><label>优先级</label><input type="number" id="fPriority" value="0" min="0" max="9"></div>
+    </div>
+    <div style="margin-top:10px">
+      <label>关联工作台待办 <span class="muted">（可选；关联后直接复用它的任务文件夹）</span></label>
+      <select id="fWorkbench"><option value="">— 不关联，建独立收集任务 —</option></select>
+      <div class="muted" id="fWorkbenchHint" style="margin-top:5px">
+        只在收集器建一个任务，不会在工作台重复建文件夹；工作台任务已有资料夹时，收集任务可以换名但会复用那个资料夹；没有资料夹时名称必须一致。
+      </div>
+    </div>
+
+    <!-- 文件收集：不需要样表，只靠"分发时约定好的文件名"来认领 -->
+    <div id="fileOnly" style="display:none;margin-top:14px">
+      <label>文件名关键词 <span class="muted">（多个用逗号或空格分隔；文件名**包含任一**即算命中）</span></label>
+      <input type="text" id="fKeywords" placeholder="例如：奖学金 汇总 名单">
+      <div class="muted" style="margin-top:6px">
+        内容读不出来（压缩包 / 文档 / 照片），所以只能按<b>文件名</b>认领。<br>
+        建议在发通知时就把命名约定写清楚，例如 <code>机械工程学院-奖学金材料.zip</code>，
+        这里填 <code>机械工程学院 奖学金</code> 之类即可。<br>
+        还要叠加一层保护：<b>发件学院必须在下面勾选的目标单位里</b>，避免同名文件被别的任务抢走。
+      </div>
+    </div>
+
+    <div id="tableOnly">
+    <div style="margin-top:14px">
+      <label>样表（.xlsx / .xls，用于识别各学院交回的表）</label>
+      <div class="drop" id="fDrop">
+        <div id="fDropText">点这里选择文件，或把 .xlsx / .xls 拖进来</div>
+        <input type="file" id="fFile" accept=".xlsx,.xls" style="display:none">
+      </div>
+    </div>
+
+    <div style="margin-top:14px">
+      <label>表格结构 <span class="muted">（上传样表后自动识别，可手动改；行号从 1 开始数）</span></label>
+      <div class="row" style="align-items:flex-end">
+        <div style="max-width:150px">
+          <label class="sub">标题行</label>
+          <input type="text" id="fTitleRows" placeholder="自动 / 留空 = 无" title="可填空（无标题）、留空、或行号如 1；多行用逗号：1,2">
+        </div>
+        <div style="max-width:150px">
+          <label class="sub">表头行</label>
+          <input type="text" id="fHeaderRow" placeholder="自动" title="表头所在行，如 2。留空=自动识别">
+        </div>
+        <div style="max-width:150px">
+          <label class="sub">签名栏</label>
+          <input type="text" id="fSignatureRows" placeholder="自动 / 留空 = 无" title="可填空（无签名）、留空、或行号如 5；多行用逗号：5,6,7">
+        </div>
+        <div><button id="btnPreview">预览样表 / 重新识别</button></div>
+        <div class="sp" style="flex:1"></div>
+        <div class="muted" id="fHeaderHint">上传样表后自动识别</div>
+      </div>
+      <div class="muted" style="margin-top:6px">
+        <b>标题行</b>和<b>签名栏</b>都是可选的，不是每张表都有：<br>
+        · <b>只有标题</b> → 签名栏留空；<b>只有签名</b> → 标题行留空；<b>都没有</b> → 两个都留空。<br>
+        · <b>签名栏可以有多行</b>（比如"负责人签字"占一行、"日期"占一行），填 <code>5,6</code> 即可。<br>
+        · 汇总时，<b>标题只出现一次</b>（放最上面），<b>签名栏也只保留一组</b>（放最下面），
+        不会每个学院复制一份，数据行也不会把签名当成一条记录。
+      </div>
+      <div id="fPreview" style="display:none;margin-top:10px"></div>
+    </div>
+    </div>
+
+    <div style="margin-top:14px">
+      <label>目标单位与<b>合并顺序</b> <span class="muted" id="collegeHint"></span></label>
+      <div class="muted" style="margin:6px 0 8px">
+        左边勾选要收集的单位，右边就是<b>汇总时的合并顺序</b>（自上而下）。
+        用 ↑ ↓ 调整顺序，汇总表里各学院的数据就按这个顺序排列。
+      </div>
+      <div class="ord-wrap">
+        <div class="ord-col">
+          <div class="ord-title">可选单位</div>
+          <div class="ord-list" id="fCollegePool"></div>
+        </div>
+        <div class="ord-col">
+          <div class="ord-title">已选 · 合并顺序 <span class="muted" id="fOrderCount"></span></div>
+          <div class="ord-list" id="fCollegeOrder"></div>
+        </div>
+      </div>
+      <div class="actions" style="margin-top:8px">
+        <button class="sm" id="btnOrderUp">↑ 上移</button>
+        <button class="sm" id="btnOrderDown">↓ 下移</button>
+        <button class="sm" id="btnOrderTop">⤒ 置顶</button>
+      </div>
+    </div>
+
+    <div class="actions">
+      <label class="chk" style="border:none;padding:0"><input type="checkbox" id="fAuto" checked> <span id="fAutoText">收齐后自动汇总</span></label>
+      <span class="sp" style="flex:1"></span>
+      <button class="primary" id="btnCreate">创建任务</button>
+    </div>
+  </section>
+
+  <!-- 文件收集专用：翻各学院归档目录，挑文件收进来（"预览 + 手动指派"） -->
+  <section id="browseSec" style="display:none">
+    <h2>🔍 浏览文件 · 手动指派</h2>
+    <div class="muted" style="margin-bottom:10px">
+      文件名关键词认领不到的文件，可以在这里自己翻、自己挑：选任务、学院和来源 → 点「收进来」。<br>
+      样表目录也能翻，找不回时还可以直接粘贴完整路径。看内容点「打开」；只想找它在哪，点「定位」。原文件不会被移动。
+    </div>
+    <div class="row" style="align-items:flex-end">
+      <div style="max-width:240px"><label>任务</label><select id="bTask"></select></div>
+      <div style="max-width:180px"><label>学院</label><select id="bCollege"></select></div>
+      <div style="max-width:190px"><label>从哪里翻</label>
+        <select id="bSource">
+          <option value="college">学院目录</option>
+          <option value="task">任务资料夹</option>
+          <option value="download">QQ 下载</option>
+          <option value="sample">样表目录</option>
+        </select>
+      </div>
+      <div><button id="btnBrowse">列出文件</button></div>
+    </div>
+    <div class="row" style="align-items:flex-end;margin-top:8px">
+      <div style="flex:1"><label>找不到时，直接粘贴完整文件路径</label>
+        <input type="text" id="bFilePath" placeholder="例如：C:\path\to\file.xls">
+      </div>
+      <div><button id="btnAssignPath">直接收进来</button></div>
+    </div>
+    <div id="browseList" style="margin-top:12px"></div>
+  </section>
+
+  <section id="collectedSec">
+    <h2>📥 各学院已收文件 <span class="sp"></span>
+      <span class="muted" id="collectedCount"></span>
+      <input type="text" id="collectedFilter" placeholder="筛选学院 / 文件名…"
+             style="width:190px;padding:5px 9px;font-size:12.5px">
+    </h2>
+    <div class="muted" style="margin-bottom:10px">
+      点学院名展开/收起。<b>移除</b>只解除登记，磁盘上的原文件不动，可以再指派回来。<br>
+      只显示<b>在办任务</b>；已归档任务的文件请到上面「已归档任务」里看（任务仍可下载）。
+    </div>
+    <div id="collected"></div>
+  </section>
+
+  <section id="pendSec" style="display:none">
+    <h2>⚠️ 待确认文件 <span class="sp"></span><span class="muted" id="pendCount"></span>
+      <button class="sm" id="btnPrune" title="清掉「文件已删除」和「已被认领」的失效条目">清理失效条目</button>
+    </h2>
+    <div class="muted" style="margin-bottom:10px">
+      这些文件认不出属于哪个任务。原文件没有被移动，指派后即计入进度。<br>
+      <b>忽略</b>＝暂时不管，可在下面「已忽略」里恢复或进一步彻底忽略；<b>彻底忽略</b>＝这不是我要收的表，永不再识别。
+    </div>
+    <div id="pending"></div>
+  </section>
+
+  <section id="ignoredSec" style="display:none">
+    <h2>🚫 已忽略 <span class="sp"></span><span class="muted" id="ignoredCount"></span>
+      <button class="sm" id="btnPromoteAll" title="把列表里所有「忽略」一次性升级为「彻底忽略」">全部彻底忽略</button>
+      <button class="sm danger-ghost" id="btnPurgeIgnored" title="彻底删除已「彻底忽略」的记录（磁盘文件不动）">清理已彻底忽略</button>
+    </h2>
+    <div class="muted" style="margin-bottom:10px">
+      两步走，和「归档任务」同一套逻辑：<br>
+      <b>① 忽略</b>＝先放着，<b>可恢复</b>（点「恢复」就回到待确认重新识别）；<b>② 彻底忽略</b>＝不可恢复，从列表消失且永不参与识别。<br>
+      清理只删这里的记录，<b>磁盘上的原文件不动</b>。
+    </div>
+    <div id="ignored"></div>
+  </section>
+
+  <section id="archivedSec" style="display:none">
+    <h2>📦 已归档任务 <span class="sp"></span><span class="muted" id="archivedCount"></span>
+      <button class="sm danger-ghost" id="btnPurgeAllArchived" title="把归档区所有任务彻底删除（记录抹掉，磁盘文件不动）">全部彻底删除</button>
+    </h2>
+    <div class="muted" style="margin-bottom:10px">
+      <b>归档</b>＝收起来，还能查看/下载/取消归档；<b>彻底删除</b>＝从列表消失，不可恢复（磁盘上的原表与汇总文件都不动）。
+      每页最多 5 个，用底部翻页。
+    </div>
+    <div id="archived"></div>
+    <div id="archivedPager" class="actions" style="justify-content:center;margin-top:10px"></div>
+  </section>
+
+  <section>
+    <h2>设置</h2>
+    <div class="row">
+      <div><label>表头相似度阈值（0.3~1，越高越严格）</label><input type="number" id="cThreshold" step="0.05" min="0.3" max="1"></div>
+      <div><label>汇总输出目录（关闭「汇总存进任务资料夹」时用）</label><input type="text" id="cOutputDir"></div>
+    </div>
+
+    <h2 style="margin-top:22px">📁 任务资料夹</h2>
+    <div class="muted" style="margin-bottom:10px">
+      每个任务在这里建一个<b>「日期+任务名」</b>子文件夹（如 <code>2026.10.07新生奖学金</code>）。
+      各学院发来的原表会<b>按学院分子目录</b>收进去，汇总产物也直接落在该文件夹里 ——
+      一个文件夹打包拿完，不用再一个个点进各学院翻文件。支持中文路径。
+    </div>
+    <div class="row">
+      <div style="flex:2"><label>资料夹根目录（可改，支持中文）</label><input type="text" id="cTaskFolderRoot" placeholder="QQ_files/研究生处"></div>
+      <div style="max-width:220px"><label>各学院文件怎么收</label>
+        <select id="cTaskFolderMode">
+          <option value="copy">复制（原文件保留，推荐）</option>
+          <option value="move">移动（学院目录里不再保留）</option>
+          <option value="off">不收集</option>
+        </select>
+      </div>
+    </div>
+    <div class="row" style="margin-top:12px">
+      <label class="chk"><input type="checkbox" id="cAggIntoFolder" checked> 「立即汇总」的输出直接存进任务资料夹</label>
+      <label class="chk"><input type="checkbox" id="cAuto"> 收齐后自动汇总</label>
+      <label class="chk"><input type="checkbox" id="cNotify"> 汇总完成后 QQ 通知</label>
+    </div>
+    <div class="actions">
+      <button class="sm" id="btnOpenRoot" title="在资源管理器里打开任务资料夹根目录">打开根目录</button>
+      <span class="sp" style="flex:1"></span>
+      <button class="primary" id="btnSaveCfg">保存设置</button>
+    </div>
+    <div class="muted" style="margin-top:10px" id="cfgPaths"></div>
+  </section>
+</main>
+
+<div id="toast"></div>
+
+<div id="editMask" style="display:none;position:fixed;inset:0;background:rgba(15,23,42,.45);z-index:900;align-items:center;justify-content:center;padding:16px">
+  <div style="background:#fff;border-radius:14px;max-width:560px;width:100%;padding:20px;max-height:90vh;overflow:auto;box-shadow:0 20px 60px rgba(0,0,0,.25)">
+    <h2 style="margin:0 0 14px">编辑收集任务</h2>
+    <input type="hidden" id="editId">
+    <div style="margin-bottom:12px">
+      <label>任务名称</label>
+      <input type="text" id="editName" style="width:100%">
+    </div>
+    <div style="margin-bottom:12px">
+      <label>关联工作台待办 <span class="muted">（可选；关联后复核资料夹，不新建收集文件夹）</span></label>
+      <select id="editWorkbench" style="width:100%"></select>
+      <div class="muted" id="editHint" style="margin-top:5px"></div>
+    </div>
+    <div style="margin-bottom:12px">
+      <label>优先级</label>
+      <input type="number" id="editPriority" min="0" max="9" style="width:100px">
+    </div>
+    <label class="chk" style="margin-bottom:12px"><input type="checkbox" id="editAuto"> 收齐后自动汇总</label>
+    <label class="chk" id="editMergeWrap" style="display:none;margin-bottom:12px">
+      <input type="checkbox" id="editMerge" checked> 把旧资料夹文件复制到工作台资料夹（不移动原件，推荐）
+    </label>
+    <div class="muted" style="margin-bottom:12px">
+      只改任务设置和资料夹归属，不改已收文件的进度；当前任务已有文件时，建议勾选上面的迁移选项。
+    </div>
+    <div class="actions" style="justify-content:flex-end">
+      <button class="sm" id="btnEditCancel">取消</button>
+      <button class="primary" id="btnEditSave">保存</button>
+    </div>
+  </div>
+</div>
+
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+let STATE = null;
+let ARCH_PAGE = 0;
+let pendingFile = null;
+/**
+ * 当前视图：
+ *   "table" = 表格收集（读表头比对相似度，收齐后合并成一张表）
+ *   "file"  = 文件收集（按文件名关键词认领，收齐后复制归集到一个文件夹）
+ * 两种任务共用同一份 store / 待确认 / 忽略 / 归档，只是"怎么认领"和"收齐后干什么"不同。
+ * 靠 URL 区分：`/` 或 `/index.html` → table；`/files` → file。
+ */
+const MODE = location.pathname.startsWith("/files") ? "file" : "table";
+const IS_FILE = MODE === "file";
+
+function toast(msg, ms){
+  const t = $("toast");
+  t.textContent = msg;
+  t.classList.add("show");
+  clearTimeout(t._t);
+  t._t = setTimeout(() => t.classList.remove("show"), ms || 2600);
+}
+
+async function api(path, opts){
+  const r = await fetch(path, opts);
+  let j;
+  try { j = await r.json(); } catch { j = { ok:false, message:"响应不是 JSON" }; }
+  if(!r.ok && j.ok !== false) j = { ok:false, message:"HTTP " + r.status };
+  return j;
+}
+
+function el(tag, cls, text){
+  const e = document.createElement(tag);
+  if(cls) e.className = cls;
+  if(text !== undefined && text !== null) e.textContent = String(text);
+  return e;
+}
+
+/* ---------------- 渲染 ---------------- */
+
+function renderTasks(){
+  const box = $("tasks");
+  box.replaceChildren();
+  // 本页只展示**本视图的任务**（表格页看表格任务，文件页看文件任务）
+  const list = (STATE.tasks || []).filter(t => (t.kind === "file") === IS_FILE);
+  $("taskCount").textContent = list.length ? "共 " + list.length + " 个" : "";
+  if(!list.length){
+    box.appendChild(el("div","empty",
+      IS_FILE ? "还没有文件收集任务。在下面「新建文件收集任务」里创建第一个。"
+              : "还没有任务。在下面「新建收集任务」里创建第一个。"));
+    return;
+  }
+  for(const t of list){
+    const fileTask = t.kind === "file";
+    const card = el("div","task");
+    const h = el("h3", null, t.name);
+    if(!t.active) h.appendChild(el("span","tag off","已停用"));
+    if(t.complete) h.appendChild(el("span","tag","已交齐"));
+    card.appendChild(h);
+
+    const pct = t.total ? Math.round(t.submitted / t.total * 100) : 0;
+    const bar = el("div","bar");
+    const fill = el("i", t.complete ? "" : "part");
+    fill.style.width = pct + "%";
+    bar.appendChild(fill);
+    card.appendChild(bar);
+    card.appendChild(el("div","muted", "已交 " + t.submitted + "/" + t.total));
+
+    const chips = el("div","chips");
+    for(const c of t.colleges){
+      const ok = c.status === "submitted";
+      const chip = el("span","chip " + (ok ? "ok" : "no"), (ok ? "✓ " : "○ ") + c.college);
+      chip.title = ok ? (c.fileName || "") + (c.at ? "  " + new Date(c.at).toLocaleString("zh-CN") : "") : "未提交";
+      chips.appendChild(chip);
+    }
+    card.appendChild(chips);
+
+    // 学院顺序统一由 scripts/lib/college-order.js 固定，不再提供手工上移/下移，
+    // 避免「界面看到的顺序」和汇总表里的顺序不一致。
+    {
+      const wrap = el("div","muted");
+      wrap.style.marginTop = "6px";
+      wrap.appendChild(document.createTextNode((fileTask ? "归集顺序：" : "合并顺序：") +
+        (t.colleges || []).map((c, i) => (i + 1) + "." + c.college).join("　")));
+      card.appendChild(wrap);
+    }
+
+    if(t.aggregated){
+      const when = t.aggregated.at ? new Date(t.aggregated.at).toLocaleString("zh-CN") : "";
+      card.appendChild(el("div","muted", fileTask
+        ? "📦 已归集 " + (t.aggregated.fileCount || 0) + " 份文件 · " + when
+          + (t.aggregated.stale ? "　⚠ 文件已变动，建议重新归集" : "")
+        : "📄 已汇总 " + t.aggregated.rowCount + " 行 · " + when));
+    }
+
+    if(fileTask){
+      // 文件任务：展示认领规则（关键词 + 目标单位），没有"表头"这回事
+      const kws = (t.fileKeywords || []);
+      const line = el("div","muted");
+      line.appendChild(document.createTextNode("文件名关键词："));
+      if(kws.length){
+        for(const k of kws){
+          const code = document.createElement("code");
+          code.textContent = k;
+          line.appendChild(code);
+          line.appendChild(document.createTextNode(" "));
+        }
+        line.appendChild(document.createTextNode("（包含任一即算命中，且发件学院须在目标单位里）"));
+      } else {
+        line.appendChild(document.createTextNode("（未设置 —— 这个任务不会自动认领任何文件）"));
+      }
+      card.appendChild(line);
+
+      const kActs = el("div","actions");
+      const bEdit = el("button","sm","改关键词");
+      bEdit.onclick = () => {
+        const next = prompt("文件名关键词（多个用逗号或空格分隔）", kws.join(" "));
+        if(next === null) return;
+        act("/api/task/update", { id: t.id, fileKeywords: next }, "关键词已更新");
+      };
+      kActs.appendChild(bEdit);
+      card.appendChild(kActs);
+    } else {
+      // 表格结构：标题行 / 表头行 / 签名栏，一眼看到并可就地改
+      const line = el("div","muted");
+      const hr = (t.headerRow === undefined || t.headerRow === null || t.headerRow === "" || t.headerRow === "auto")
+        ? "自动" : ("第 " + t.headerRow + " 行");
+      const fmtRows = (v) => {
+        if(v === undefined || v === null || v === "auto") return "自动";
+        const arr = Array.isArray(v) ? v : [v];
+        return arr.length ? ("第 " + arr.join("、") + " 行") : "无";
+      };
+      line.appendChild(document.createTextNode("标题：" + fmtRows(t.titleRows) + "　表头：" + hr + "　签名：" + fmtRows(t.signatureRows) + "　"));
+      const cols = (t.header || []).filter((x) => x !== "");
+      line.appendChild(document.createTextNode(cols.length ? cols.join(" | ") : "(未识别到列名)"));
+      if(t.header && t.header.length > 4){
+        line.textContent = line.textContent.slice(0, 200) + " …";
+      }
+      card.appendChild(line);
+
+      const hActs = el("div","actions");
+      const bPrev = el("button","sm","看结构预览 / 改行号");
+      bPrev.onclick = () => {
+        // 用新建区那块预览面板显示这个任务的样表（三个行号先填成任务当前的值）
+        $("fTitleRows").value = rowsToInput(t.titleRows);
+        $("fHeaderRow").value = rowsToInput(t.headerRow);
+        $("fSignatureRows").value = rowsToInput(t.signatureRows);
+        $("fPreview").scrollIntoView({behavior:"smooth", block:"center"});
+        showPreview({ taskId: t.id, syncInputs: false });
+      };
+      hActs.appendChild(bPrev);
+      card.appendChild(hActs);
+    }
+
+    const acts = el("div","actions");
+    const bEditTask = el("button","sm","编辑");
+    bEditTask.title = "改任务名、优先级，或关联/更换工作台待办";
+    bEditTask.onclick = () => openTaskEditor(t);
+    acts.appendChild(bEditTask);
+    const bAgg = el("button","sm primary", fileTask ? "确认归集（复制到资料夹）" : "立即汇总");
+    if(fileTask) bAgg.title = "把各学院确认过的文件平铺复制到任务资料夹根目录，一次打包拿走（原文件不动）";
+    bAgg.onclick = () => doAggregate(t, bAgg);
+    acts.appendChild(bAgg);
+    // 打开这个任务的资料夹（各学院原表 + 汇总产物 / 归集结果都在里面）
+    const bDir = el("button","sm","📁 资料夹");
+    bDir.title = t.folderPath ? ("打开：" + t.folderPath) : "打开本任务的资料夹";
+    bDir.onclick = () => openFolder({ taskId: t.id });
+    acts.appendChild(bDir);
+    if(t.aggregated && t.aggregated.path && !fileTask){
+      const bDl = el("button","sm","下载汇总");
+      bDl.onclick = () => { location.href = "/api/download?file=" + encodeURIComponent(t.aggregated.path); };
+      acts.appendChild(bDl);
+    }
+    const bTog = el("button","sm", t.active ? "停用" : "启用");
+    bTog.onclick = () => doToggle(t, !t.active);
+    acts.appendChild(bTog);
+    // 收齐后主推「归档」：从列表和已收文件里收走，但文件仍可下载
+    const bArch = el("button","sm", t.complete ? "归档 ✓" : "归档");
+    bArch.title = "收齐后收起来：不再出现在任务列表与「各学院已收文件」，但文件仍可查看/下载";
+    bArch.onclick = () => doArchive(t);
+    acts.appendChild(bArch);
+    const bDel = el("button","sm","删除");
+    bDel.onclick = () => doRemove(t);
+    acts.appendChild(bDel);
+    card.appendChild(acts);
+    box.appendChild(card);
+  }
+}
+
+/* ---- 归档区（只读，文件仍可查看/下载）---- */
+function renderArchived(){
+  const sec = $("archivedSec");
+  const box = $("archived");
+  if(!sec || !box) return;
+  const list = (STATE.archivedTasks || []).filter(t => (t.kind === "file") === IS_FILE);
+  if(!list.length){ sec.style.display = "none"; return; }
+  sec.style.display = "";
+  $("archivedCount").textContent = "共 " + list.length + " 个";
+  const pageSize = 5;
+  const pages = Math.max(1, Math.ceil(list.length / pageSize));
+  if(ARCH_PAGE >= pages) ARCH_PAGE = pages - 1;
+  if(ARCH_PAGE < 0) ARCH_PAGE = 0;
+  const pageList = list.slice(ARCH_PAGE * pageSize, ARCH_PAGE * pageSize + pageSize);
+  box.replaceChildren();
+  for(const t of pageList){
+    const card = el("div","task archived");
+    const h = el("h3", null, t.name);
+    h.appendChild(el("span","tag","已归档"));
+    card.appendChild(h);
+    card.appendChild(el("div","muted",
+      "已交 " + t.submitted + "/" + t.total + " · " + t.fileTotal + " 份文件"
+      + (t.archivedAt ? " · 归档于 " + new Date(t.archivedAt).toLocaleString("zh-CN") : "")));
+    if(t.archiveNote) card.appendChild(el("div","muted","备注：" + t.archiveNote));
+
+    const acts = el("div","actions");
+    // 归档任务的资料夹仍在原处（归档只影响列表显示，不动文件）
+    const bDir = el("button","sm","📁 资料夹");
+    bDir.title = t.folderPath ? ("打开：" + t.folderPath) : "打开本任务的资料夹";
+    bDir.onclick = () => openFolder({ taskId: t.id });
+    acts.appendChild(bDir);
+    if(t.aggregated && t.aggregated.path && t.kind !== "file"){
+      const bDl = el("button","sm","下载汇总");
+      bDl.onclick = () => { location.href = "/api/download?file=" + encodeURIComponent(t.aggregated.path); };
+      acts.appendChild(bDl);
+      const bDl2 = el("button","sm","重新汇总");
+      bDl2.title = "源文件仍在，可按当前数据重新生成";
+      bDl2.onclick = () => doAggregate(t, bDl2);
+      acts.appendChild(bDl2);
+    }
+    const bOpen = el("button","sm","查看已收文件");
+    bOpen.title = "到下方「各学院已收文件」按任务名筛选（归档任务本身不参与那份清单，这里只做提示）";
+    bOpen.onclick = () => {
+      const f = $("collectedFilter");
+      f.value = t.name;
+      renderCollected();
+      f.scrollIntoView({behavior:"smooth", block:"center"});
+      toast("「各学院已收文件」只列在办任务；归档任务的文件可通过上方「下载汇总」或磁盘路径查看");
+    };
+    acts.appendChild(bOpen);
+    const bUn = el("button","sm","取消归档");
+    bUn.title = "放回任务列表（第一步是可恢复的）";
+    bUn.onclick = () => act("/api/task/unarchive", { id: t.id }, "已恢复为在办任务");
+    acts.appendChild(bUn);
+    // 第二步：彻底删除（不可恢复）
+    const bPurge = el("button","sm danger-ghost","彻底删除");
+    bPurge.title = "第二步：从归档区抹掉，不可恢复（磁盘上的原表与汇总文件不动）";
+    bPurge.onclick = () => doPurgeTask(t);
+    acts.appendChild(bPurge);
+    card.appendChild(acts);
+    box.appendChild(card);
+  }
+  const pager = $("archivedPager");
+  if(!pager) return;
+  pager.replaceChildren();
+  if(pages > 1){
+    const prev = el("button","sm","← 上一页");
+    prev.disabled = ARCH_PAGE === 0;
+    prev.onclick = () => { ARCH_PAGE = Math.max(0, ARCH_PAGE - 1); renderArchived(); };
+    pager.appendChild(prev);
+    pager.appendChild(el("span","muted",`第 ${ARCH_PAGE + 1} / ${pages} 页（每页 5 个）`));
+    const next = el("button","sm","下一页 →");
+    next.disabled = ARCH_PAGE >= pages - 1;
+    next.onclick = () => { ARCH_PAGE = Math.min(pages - 1, ARCH_PAGE + 1); renderArchived(); };
+    pager.appendChild(next);
+  }
+}
+
+/* ---- 各学院已收文件清单 ---- */
+
+/** 记住哪些学院是展开的，避免 6 秒轮询把展开状态冲掉 */
+const OPEN_COLLEGES = new Set();
+
+function fmtSize(n){
+  if(!n && n !== 0) return "";
+  if(n < 1024) return n + " B";
+  if(n < 1024*1024) return (n/1024).toFixed(1) + " KB";
+  return (n/1024/1024).toFixed(1) + " MB";
+}
+function fmtTime(iso){
+  if(!iso) return "";
+  try{ return new Date(iso).toLocaleString("zh-CN",{month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit"}); }
+  catch{ return ""; }
+}
+
+function renderCollected(){
+  const box = $("collected");
+  // STATE.tasks 只含**未归档**的在办任务，所以归档任务的文件天然不出现在这里
+  // （归档后仍可在上面「已归档任务」里查看/下载）。
+  // 再按视图过滤：文件页只看文件任务的，表格页只看表格任务的。
+  const tasks = (STATE.tasks || []).filter(t => (t.kind === "file") === IS_FILE);
+  const kw = ($("collectedFilter").value || "").trim().toLowerCase();
+
+  // 统计总数
+  let totalFiles = 0, totalColleges = 0;
+  for(const t of tasks) for(const c of t.colleges || []) if(c.status === "submitted"){ totalColleges++; totalFiles += (c.fileCount || 0); }
+  $("collectedCount").textContent = totalColleges
+    ? `${totalColleges} 个学院 · ${totalFiles} 份文件` : "";
+
+  box.replaceChildren();
+
+  // 只显示「已停用之外」的任务；没有已收内容的任务直接跳过
+  const shown = tasks.filter(t => (t.fileTotal || 0) > 0);
+  if(!shown.length){
+    box.appendChild(el("div","empty","还没有收到任何文件。学院交表并被识别后，会出现在这里。"));
+    return;
+  }
+
+  for(const t of shown){
+    const group = el("div","tsk-group");
+    const h = el("h4", null, t.name);
+    h.appendChild(el("span","muted cnt", `（已收 ${t.submitted}/${t.total} 个学院 · ${t.fileTotal} 份文件）`));
+    if(!t.active) h.appendChild(el("span","tag off","已停用"));
+    group.appendChild(h);
+
+    for(const c of t.colleges || []){
+      if(c.status !== "submitted") continue;
+      // 筛选：学院名或任一文件名命中
+      const hay = (c.college + " " + (c.files || []).map(f => f.fileName).join(" ")).toLowerCase();
+      if(kw && !hay.includes(kw)) continue;
+
+      const key = t.id + "||" + c.college;
+      const item = el("div","col-item" + (OPEN_COLLEGES.has(key) ? " open" : ""));
+
+      const head = el("div","col-head");
+      head.appendChild(el("span","arrow","▶"));
+      head.appendChild(el("span","cname", c.college));
+      head.appendChild(el("span","sp"));
+      if((c.fileCount || 0) > 1) head.appendChild(el("span","pill n", `${c.fileCount} 份`));
+      head.appendChild(el("span","pill ok","已收"));
+      if(c.manual) head.appendChild(el("span","by","手动指派"));
+      head.onclick = () => {
+        if(OPEN_COLLEGES.has(key)) OPEN_COLLEGES.delete(key); else OPEN_COLLEGES.add(key);
+        item.classList.toggle("open");
+      };
+      item.appendChild(head);
+
+      const body = el("div","col-body");
+      const files = c.files && c.files.length
+        ? c.files
+        : (c.filePath ? [{filePath:c.filePath,fileName:c.fileName,at:c.at,similarity:c.similarity}] : []);
+
+      if(!files.length){
+        body.appendChild(el("div","col-agg","（没有可显示的记录）"));
+      }
+      for(const f of files){
+        const row = el("div","frow" + (f.exists === false ? " missing" : ""));
+        const nameWrap = el("div","fname");
+        nameWrap.appendChild(document.createTextNode("📄 " + (f.fileName || "(无名)")));
+        if(f.exists === false){
+          nameWrap.appendChild(el("span","muted err","　文件已不在磁盘上"));
+        }
+        nameWrap.title = f.filePath || "";
+        row.appendChild(nameWrap);
+
+        const meta = el("div","fmeta");
+        const bits = [];
+        if(f.at) bits.push(fmtTime(f.at));
+        if(f.size) bits.push(fmtSize(f.size));
+        if(f.similarity != null) bits.push("相似度 " + Number(f.similarity).toFixed(2));
+        meta.textContent = bits.join(" · ");
+        row.appendChild(meta);
+
+        const del = el("button","btn-del","移除");
+        del.title = "只解除登记，不删除磁盘文件";
+        del.onclick = async (ev) => {
+          ev.stopPropagation();
+          if(!confirm(`确定移除这一份？\n\n${f.fileName}\n\n只解除登记，磁盘文件不动。`)) return;
+          const r = await api("/api/task/unassign", {method:"POST",headers:{"Content-Type":"application/json"},
+            body: JSON.stringify({taskId:t.id, college:c.college, filePath:f.filePath})});
+          toast(r.message); if(r.ok) load();
+        };
+        row.appendChild(del);
+        body.appendChild(row);
+      }
+
+      if(c.aggregated){
+        body.appendChild(el("div","col-agg" + (c.aggregated.stale ? " stale" : ""),
+          c.aggregated.stale
+            ? "⚠ 文件已变动，之前的汇总结果可能已过期，请重新汇总"
+            : ""));
+      }
+      item.appendChild(body);
+      group.appendChild(item);
+    }
+    if(group.querySelectorAll(".col-item").length) box.appendChild(group);
+  }
+
+  if(!box.childElementCount){
+    box.appendChild(el("div","empty", kw ? "没有匹配的学院或文件。" : "还没有收到任何文件。"));
+  }
+}
+
+/**
+ * 已忽略清单 —— 两步制，只展示第一步（可恢复）的条目。
+ *
+ * 第二步「彻底忽略」后条目就从列表消失、也不参与识别了；
+ * 它的记录仍留在 progress.json 里（这正是"永不参与识别"的实现方式），
+ * 但界面上不再展示、也不计数——否则用户会以为还得再清一次。
+ * 想抹掉这些残留记录，用右上角「清理已彻底忽略」。
+ */
+function renderIgnored(){
+  const list = STATE.ignored || [];   // 后端已只返回 soft（第一步）
+
+  $("ignoredSec").style.display = list.length ? "" : "none";
+  $("ignoredCount").textContent = list.length ? `可恢复 ${list.length} 个` : "";
+
+  const box = $("ignored");
+  box.replaceChildren();
+  if(!list.length){
+    box.appendChild(el("div","empty","没有待处理的忽略记录。（已彻底忽略的条目不会显示在这里）"));
+    return;
+  }
+  for(const it of list){
+    const row = el("div","frow");
+    const nameWrap = el("div","fname");
+    nameWrap.appendChild(document.createTextNode("🚫 " + (it.fileName || "(无名)")));
+    nameWrap.title = it.filePath || "";
+    row.appendChild(nameWrap);
+    row.appendChild(el("div","fmeta", fmtTime(it.at)));
+
+    // 第二步：彻底忽略（不可恢复）
+    const bp = el("button","sm","彻底忽略");
+    bp.title = "第二步：从列表消失，且永不参与识别（不可恢复）";
+    bp.onclick = async () => {
+      if(!confirm(`彻底忽略这个文件？\n\n${it.fileName}\n\n· 从「已忽略」列表消失，不再参与识别\n· 这一步不可恢复（想反悔只能等它被重新扫到后再处理）\n· 磁盘上的原文件不动`)) return;
+      const r = await api("/api/ignored/promote", {method:"POST",headers:{"Content-Type":"application/json"},
+        body: JSON.stringify({filePath: it.filePath})});
+      toast(r.message); if(r.ok) load();
+    };
+    row.appendChild(bp);
+
+    // 第一步是可恢复的
+    const b = el("button","sm","恢复");
+    b.title = "回到待确认，下次对账会重新识别";
+    b.onclick = async () => {
+      const r = await api("/api/pending/unignore", {method:"POST",headers:{"Content-Type":"application/json"},
+        body: JSON.stringify({filePath: it.filePath})});
+      toast(r.message); if(r.ok) load();
+    };
+    row.appendChild(b);
+    box.appendChild(row);
+  }
+}
+
+function renderPending(){
+  const list = STATE.pending || [];
+  $("pendSec").style.display = list.length ? "" : "none";
+  $("pendCount").textContent = list.length ? "共 " + list.length + " 个" : "";
+  const box = $("pending");
+
+  // ⚠️ 关键：整块重建会把用户已经选好的「任务 / 学院」冲掉。
+  // 面板每 6 秒轮询一次，手动指派必须在这 6 秒内点完才能生效 —— 这是用户反馈的 bug。
+  // 修法：重建前把每行的选择存下来，重建后按行号恢复。
+  const saved = [...box.querySelectorAll(".pend")].map((d) => {
+    const sels = d.querySelectorAll("select");
+    return { task: sels[0]?.value || "", college: sels[1]?.value || "" };
+  });
+
+  box.replaceChildren();
+  list.forEach((p, i) => {
+    const d = el("div","pend");
+    d.appendChild(el("div", null, "📄 " + (p.fileName || "(无名)")));
+    d.appendChild(el("div","muted", "学院：" + p.college + "　原因：" + p.reason));
+    d.appendChild(el("div","muted", p.filePath));
+
+    const row = el("div","actions");
+    const selT = el("select");
+    selT.style.maxWidth = "220px";
+    selT.appendChild(new Option("— 指派给任务 —",""));
+    // 待确认是**跨视图**的公共队列（一个文件既可能属于表格任务，也可能属于文件任务），
+    // 所以这里列出全部在办任务，不按视图过滤。
+    for(const t of (STATE.tasks || [])) selT.appendChild(new Option(t.name + (t.kind === "file" ? "（文件）" : ""), t.id));
+    const selC = el("select");
+    selC.style.maxWidth = "180px";
+    selC.appendChild(new Option("— 学院 —",""));
+    for(const c of STATE.colleges) selC.appendChild(new Option(c, c));
+
+    // 恢复上一次的选择（行号对应；行数变了也不会串行）
+    const keep = saved[i];
+    if(keep){
+      if(keep.task && [...selT.options].some(o => o.value === keep.task)) selT.value = keep.task;
+      // 学院默认选中该文件所属学院，省一步操作
+      const wantCollege = keep.college || p.college;
+      if(wantCollege && [...selC.options].some(o => o.value === wantCollege)) selC.value = wantCollege;
+    } else if(p.college && [...selC.options].some(o => o.value === p.college)){
+      selC.value = p.college;
+    }
+
+    const b = el("button","sm primary","指派");
+    b.onclick = async () => {
+      if(!selT.value || !selC.value){ toast("请选择任务和学院"); return; }
+      const r = await api("/api/pending/resolve", {method:"POST",headers:{"Content-Type":"application/json"},
+        body: JSON.stringify({index:i, taskId:selT.value, college:selC.value})});
+      toast(r.message); if(r.ok) load();
+    };
+    const b2 = el("button","sm","忽略");
+    b2.title = "暂时不管，可在「已忽略」里恢复";
+    b2.onclick = async () => {
+      const r = await api("/api/pending/clear", {method:"POST",headers:{"Content-Type":"application/json"},
+        body: JSON.stringify({index:i})});
+      toast(r.message); if(r.ok) load();
+    };
+    const b3 = el("button","sm danger-ghost","彻底忽略");
+    b3.title = "这不是我要收的表：永不再识别，且从「已忽略」列表隐藏";
+    b3.onclick = async () => {
+      if(!confirm(`彻底忽略这个文件？\n\n${p.fileName}\n\n以后不会再被识别，也不显示在「已忽略」里。\n（磁盘文件不动）`)) return;
+      const r = await api("/api/pending/clear", {method:"POST",headers:{"Content-Type":"application/json"},
+        body: JSON.stringify({index:i, hard:true})});
+      toast(r.message); if(r.ok) load();
+    };
+    row.append(selT, selC, b, b2, b3);
+    d.appendChild(row);
+    box.appendChild(d);
+  });
+}
+
+/**
+ * 单位选择 + 合并顺序（新建任务用）
+ *
+ * 设计：左边"可选单位"，右边"已选 · 合并顺序"。
+ * 右边列表的**自上而下顺序 = 汇总时的合并顺序**（见 Store.setCollegeOrder）。
+ * 顺序和选中是同一份数据，所以增删单位后顺序自然跟着变，符合用户要求。
+ */
+let CREATE_ORDER = [];   // 已选单位（有序）
+let CUR_ORDER_IDX = -1;  // 当前高亮的行（↑↓/置顶 作用于它）
+
+function initCreateOrder(){
+  // 首次进入时用默认单位（config.defaultColleges，其顺序即默认合并顺序）
+  const defaults = (STATE.config.defaultColleges || []).map(String);
+  CREATE_ORDER = defaults.slice();
+}
+
+function renderColleges(){
+  if(!CREATE_ORDER.length && !STATE._orderInit){
+    initCreateOrder();
+    STATE._orderInit = true;
+  }
+  const all = (STATE.colleges || []).map(String);
+  const sel = new Set(CREATE_ORDER);
+  // 已选里若有不在总数里的（历史数据），也一并展示，避免凭空消失
+  const pool = all.filter(c => !sel.has(c));
+
+  // 左：可选
+  const poolBox = $("fCollegePool");
+  poolBox.replaceChildren();
+  if(!pool.length){
+    poolBox.appendChild(el("div","ord-empty","（都选上了）"));
+  }
+  for(const c of pool){
+    const row = el("div","ord-item");
+    row.appendChild(el("span","num","+"));
+    row.appendChild(el("span","nm", c));
+    row.draggable = true;
+    row.ondblclick = () => { addCollege(c); };
+    row.onclick = () => { addCollege(c); };
+    row.addEventListener("dragstart", (e) => {
+      e.dataTransfer.setData("text/plain", JSON.stringify({from:"pool", name:c}));
+      e.dataTransfer.effectAllowed = "move";
+    });
+    row.title = "点击 → 加入合并顺序";
+    poolBox.appendChild(row);
+  }
+
+  // 右：已选（有序）
+  const ordBox = $("fCollegeOrder");
+  ordBox.replaceChildren();
+  if(!CREATE_ORDER.length){
+    ordBox.appendChild(el("div","ord-empty","（还没选单位）"));
+  }
+  CREATE_ORDER.forEach((c, i) => {
+    const row = el("div","ord-item sel" + (i === CUR_ORDER_IDX ? " cur" : ""));
+    row.appendChild(el("span","num", String(i + 1)));
+    row.appendChild(el("span","nm", c));
+    const mv = el("div","mv");
+    const up = el("button",null,"↑"); up.title = "上移";
+    up.onclick = (e) => { e.stopPropagation(); moveInOrder(i, -1); };
+    const dn = el("button",null,"↓"); dn.title = "下移";
+    dn.onclick = (e) => { e.stopPropagation(); moveInOrder(i, 1); };
+    const rm = el("button",null,"✕"); rm.title = "移出";
+    rm.onclick = (e) => { e.stopPropagation(); removeCollege(c); };
+    mv.append(up, dn, rm);
+    row.appendChild(mv);
+    row.draggable = true;
+    row.onclick = () => { CUR_ORDER_IDX = i; renderColleges(); };
+    row.addEventListener("dragstart", (e) => {
+      e.dataTransfer.setData("text/plain", JSON.stringify({from:"order", index:i, name:c}));
+      e.dataTransfer.effectAllowed = "move";
+    });
+    row.addEventListener("dragover", (e) => { e.preventDefault(); row.classList.add("cur"); });
+    row.addEventListener("dragleave", () => { if(CUR_ORDER_IDX !== i) row.classList.remove("cur"); });
+    row.addEventListener("drop", (e) => {
+      e.preventDefault();
+      handleOrderDrop(e, i);
+    });
+    ordBox.appendChild(row);
+  });
+
+  $("fOrderCount").textContent = CREATE_ORDER.length ? `共 ${CREATE_ORDER.length} 个` : "";
+  $("collegeHint").textContent = `（默认 ${(STATE.config.defaultColleges||[]).length} 个，可自由增减与排序）`;
+}
+
+/** 把一个单位从"可选"加入"已选"（追加到末尾，即默认排在最后合并） */
+function addCollege(c){
+  if(CREATE_ORDER.includes(c)) return;
+  CREATE_ORDER.push(c);
+  renderColleges();
+}
+
+/** 从已选里移出 */
+function removeCollege(c){
+  CREATE_ORDER = CREATE_ORDER.filter(x => x !== c);
+  if(CUR_ORDER_IDX >= CREATE_ORDER.length) CUR_ORDER_IDX = -1;
+  renderColleges();
+}
+
+/** 已选列表内移动（用于 ↑ ↓ 按钮与拖拽） */
+function moveInOrder(from, delta){
+  const to = from + delta;
+  if(to < 0 || to >= CREATE_ORDER.length) return;
+  const [x] = CREATE_ORDER.splice(from, 1);
+  CREATE_ORDER.splice(to, 0, x);
+  CUR_ORDER_IDX = to;
+  renderColleges();
+}
+
+/** 拖到某个位置：支持从左侧池子拖入、也支持右侧内部重排 */
+function handleOrderDrop(e, targetIdx){
+  let payload = null;
+  try { payload = JSON.parse(e.dataTransfer.getData("text/plain") || "null"); } catch { /* 忽略 */ }
+  if(!payload) return;
+  if(payload.from === "pool"){
+    const c = payload.name;
+    if(!CREATE_ORDER.includes(c)){
+      CREATE_ORDER.splice(targetIdx, 0, c);
+      CUR_ORDER_IDX = targetIdx;
+    }
+  } else if(payload.from === "order"){
+    const from = Number(payload.index);
+    if(!Number.isInteger(from) || from === targetIdx) return;
+    const [x] = CREATE_ORDER.splice(from, 1);
+    const to = from < targetIdx ? targetIdx - 1 : targetIdx;
+    CREATE_ORDER.splice(to, 0, x);
+    CUR_ORDER_IDX = to;
+  }
+  renderColleges();
+}
+
+function renderConfig(){
+  const c = STATE.config;
+  $("cThreshold").value = c.threshold;
+  $("cOutputDir").value = c.outputDir;
+  $("cAuto").checked = !!c.autoAggregate;
+  $("cNotify").checked = !!c.notifyEnabled;
+  // 任务资料夹设置（这些输入框不该被 6 秒轮询冲掉用户正在编辑的内容）
+  if(document.activeElement !== $("cTaskFolderRoot")) $("cTaskFolderRoot").value = c.taskFolderRoot || "";
+  if(document.activeElement !== $("cTaskFolderMode")) $("cTaskFolderMode").value = c.taskFolderMode || "copy";
+  $("cAggIntoFolder").checked = c.aggregateIntoTasksFolder !== false;
+  $("cfgPaths").textContent =
+    "任务资料夹根目录：" + (c.absTaskFolderRoot || "（未设置）")
+    + "　｜　输出目录：" + c.absOutputDir
+    + "　｜　监听归档目录：" + STATE.archiveRoot;
+  $("hdrInfo").textContent = "任务 " + STATE.tasks.length + " 个";
+}
+
+/** 在资源管理器里打开目录（任务资料夹或根目录） */
+async function openFolder(payload){
+  const r = await api("/api/folder/open", {method:"POST",headers:{"Content-Type":"application/json"},
+    body: JSON.stringify(payload || {})});
+  toast(r.message);
+  if(r.ok && r.path) console.log("已打开：" + r.path);
+}
+
+/* ---------------- 动作 ---------------- */
+
+async function doAggregate(t, btn){
+  if(t.submitted === 0){ toast("该任务还没有学院提交文件"); return; }
+  btn.disabled = true; btn.textContent = "汇总中…";
+  const r = await api("/api/task/aggregate", {method:"POST",headers:{"Content-Type":"application/json"},
+    body: JSON.stringify({id:t.id})});
+  btn.disabled = false; btn.textContent = "立即汇总";
+  if(r.ok){
+    toast(r.message);
+    if(r.warnings && r.warnings.length) console.warn(r.warnings);
+  } else toast("汇总失败：" + r.message, 4000);
+  load();
+}
+
+async function doToggle(t, active){
+  const r = await api("/api/task/toggle", {method:"POST",headers:{"Content-Type":"application/json"},
+    body: JSON.stringify({id:t.id, active})});
+  toast(r.message); load();
+}
+
+/** 归档：从任务列表与「各学院已收文件」收走，但保留文件记录 */
+async function doArchive(t){
+  const done = t.complete ? "\n\n（已交齐 " + t.submitted + "/" + t.total + "）" : "\n\n⚠️ 还没交齐（" + t.submitted + "/" + t.total + "），归档后就不再自动收新文件了。";
+  if(!confirm("归档任务「" + t.name + "」？" + done + "\n\n归档后：\n· 不再出现在任务列表和「各学院已收文件」\n· 文件记录与汇总都保留，仍可查看/下载\n· 可随时「取消归档」放回来")) return;
+  const r = await api("/api/task/archive", {method:"POST",headers:{"Content-Type":"application/json"},
+    body: JSON.stringify({id:t.id})});
+  toast(r.message); load();
+}
+
+/** 通用动作：POST 后提示并刷新（归档区的按钮用） */
+async function act(path, payload, okMsg){
+  const r = await api(path, {method:"POST",headers:{"Content-Type":"application/json"},
+    body: JSON.stringify(payload || {})});
+  toast(r.ok && okMsg ? okMsg : r.message);
+  if(r.ok) load();
+  return r;
+}
+
+/** 彻底删除归档任务（第二步，不可恢复；磁盘文件不动） */
+async function doPurgeTask(t){
+  if(!confirm(`彻底删除归档任务「${t.name}」？\n\n· 任务与进度记录会从收集器里抹掉，不可恢复\n· 磁盘上的原表（QQ_files）和已汇总的 xlsx（output 目录）都不会被删\n\n如果只是想暂时收起来，请点「取消归档」而不是这个。`)) return;
+  const r = await api("/api/task/purge", {method:"POST",headers:{"Content-Type":"application/json"},
+    body: JSON.stringify({id:t.id})});
+  toast(r.message); if(r.ok) load();
+}
+
+async function doRemove(t){
+  if(!confirm("确定删除任务「" + t.name + "」？\n（进度记录会一起删除，已汇总的文件不受影响）")) return;
+  const r = await api("/api/task/remove", {method:"POST",headers:{"Content-Type":"application/json"},
+    body: JSON.stringify({id:t.id})});
+  toast(r.message); load();
+}
+
+async function fileToBase64(file){
+  const buf = await file.arrayBuffer();
+  const bytes = new Uint8Array(buf);
+  let bin = "";
+  const CH = 0x8000;
+  for(let i = 0; i < bytes.length; i += CH){
+    bin += String.fromCharCode.apply(null, bytes.subarray(i, i + CH));
+  }
+  return btoa(bin);
+}
+
+/* ---------------- 表头预览 ---------------- */
+
+/**
+ * 把输入框内容解析成后端要的形式（1 基行号数组 或 "auto"）：
+ *   留空 / "auto"        → "auto"（自动识别）
+ *   "无" / "-" / "0"     → []（明确表示"这张表没有这一行"）
+ *   "1" 或 "5,6"         → [1] / [5,6]（多行，签名栏常用）
+ */
+function parseRowsValue(v){
+  const s = String(v === undefined || v === null ? "" : v).trim();
+  if(!s || /^auto$/i.test(s)) return "auto";
+  if(/^(无|没有|-|—|0)$/.test(s)) return [];
+  const nums = s.split(/[,，、\s]+/).map(Number).filter(n => Number.isFinite(n) && n >= 1);
+  return nums.length ? nums.map(n => Math.floor(n)) : "auto";
+}
+
+/** 把后端的值显示成输入框内容 */
+function rowsToInput(v){
+  if(v === undefined || v === null || v === "auto") return "";
+  if(Array.isArray(v)) return v.length ? v.join(",") : "无";
+  return String(v);
+}
+
+/** 读三个结构输入框：{ headerRow, titleRows, signatureRows } */
+function structureValues(){
+  const h = parseRowsValue($("fHeaderRow").value);
+  return {
+    // 表头只能有一行
+    headerRow: (h === "auto") ? "auto" : (h.length ? h[0] : "auto"),
+    titleRows: parseRowsValue($("fTitleRows").value),
+    signatureRows: parseRowsValue($("fSignatureRows").value),
+  };
+}
+
+/** 清掉预览（换了文件或改了行号时调用） */
+function clearPreview(){
+  const box = $("fPreview");
+  box.style.display = "none";
+  box.replaceChildren();
+}
+
+/**
+ * 拉取并渲染表头预览。
+ * source: {sampleBase64, name} 或 {taskId}
+ *
+ * ⚠️ 一律用 el()/textContent 建 DOM，**不用 innerHTML 拼字符串**：
+ *    表内容是外部数据（学院交回的文件），拼 HTML 会有注入风险。
+ *    这也是本文件其它渲染函数的既有做法。
+ */
+async function showPreview(source){
+  const box = $("fPreview");
+  box.style.display = "block";
+  box.replaceChildren(el("div","muted","读取样表…"));
+  try{
+    const sv = structureValues();
+    const body = { headerRow: sv.headerRow, titleRows: sv.titleRows, signatureRows: sv.signatureRows, lines: 10 };
+    if(source.taskId) body.id = source.taskId;
+    else { body.sampleBase64 = source.sampleBase64; body.sampleName = source.name; }
+    const r = await api("/api/header/preview", {method:"POST",headers:{"Content-Type":"application/json"},
+      body: JSON.stringify(body)});
+    if(!r.ok){
+      box.replaceChildren(el("div","muted err","预览失败：" + (r.message || "")));
+      return;
+    }
+    // 自动识别的结果**回填到输入框**，用户看到的就是真实行号，而不是"自动"两个字
+    if(source.syncInputs !== false){
+      if(r.titleRows) $("fTitleRows").value = r.titleRows.length ? r.titleRows.join(",") : "无";
+      if(r.resolvedRow > 0) $("fHeaderRow").value = String(r.resolvedRow);
+      if(r.signatureRows) $("fSignatureRows").value = r.signatureRows.length ? r.signatureRows.join(",") : "无";
+    }
+    renderPreview(r, source.taskId || null);
+  } catch(e){
+    box.replaceChildren(el("div","muted err","预览失败：" + e.message));
+  }
+}
+
+function renderPreview(r, taskId){
+  const box = $("fPreview");
+  box.replaceChildren();
+
+  const autoRow = r.autoRow, cur = r.resolvedRow;
+  const tSet = new Set(r.titleRows || []);
+  const sSet = new Set(r.signatureRows || []);
+
+  const head = el("div","muted");
+  head.appendChild(document.createTextNode("自动判断表头在第 "));
+  head.appendChild(el("b", null, String(autoRow)));
+  head.appendChild(document.createTextNode(" 行；当前生效：第 "));
+  head.appendChild(el("b", null, String(cur)));
+  head.appendChild(document.createTextNode(" 行（" + r.source + "）"));
+  box.appendChild(head);
+
+  // 标题行 / 签名栏的识别结果
+  const tl = el("div","muted");
+  tl.appendChild(document.createTextNode("标题行："));
+  tl.appendChild(el("b", null, tSet.size ? [...tSet].sort((a,b)=>a-b).join("、") + " 行" : "无"));
+  tl.appendChild(document.createTextNode("（" + (r.titleSource || "自动") + "）　｜　签名栏："));
+  tl.appendChild(el("b", null, sSet.size ? [...sSet].sort((a,b)=>a-b).join("、") + " 行" : "无"));
+  tl.appendChild(document.createTextNode("（" + (r.signatureSource || "自动") + "）"));
+  box.appendChild(tl);
+
+  if(autoRow !== cur){
+    box.appendChild(el("div","muted warn","⚠ 你指定的行与自动判断不同，将以你指定的为准。"));
+  }
+  if(r.warn){
+    box.appendChild(el("div","muted err","⚠ " + r.warn));
+  }
+
+  const wrap = el("div","hdr-preview");
+  const table = document.createElement("table");
+  r.rows.forEach((row, i) => {
+    const ln = i + 1; // 1 基
+    const isHeader = i === r.resolvedIndex;
+    const isTitle = tSet.has(ln);
+    const isSign = sSet.has(ln);
+    // 既不是表头、也不是标题/签名 → 这才是真正会被汇总的数据行
+    const isData = !isHeader && !isTitle && !isSign && ln > cur;
+
+    const tr = document.createElement("tr");
+    tr.className = isHeader ? "is-header" : (isTitle ? "is-title" : (isSign ? "is-sign" : (isData ? "is-data" : "")));
+    tr.appendChild(el("td","ln", String(ln)));
+
+    const td = el("td","cells");
+    if(!row.length){
+      td.appendChild(el("span","muted","(空行)"));
+    } else {
+      row.forEach((c, j) => {
+        if(j) td.appendChild(el("span","muted"," | "));
+        if(c === "") td.appendChild(el("span","muted","·"));
+        else td.appendChild(document.createTextNode(c));
+      });
+    }
+    tr.appendChild(td);
+
+    const marks = [];
+    if(isTitle) marks.push("标题");
+    if(isHeader) marks.push("← 表头");
+    if(isSign) marks.push("签名栏");
+    if(isData) marks.push("数据");
+    if(!marks.length && ln <= cur) marks.push("（表头上方的空行，忽略）");
+    if(!marks.length) marks.push("（空行，忽略）");
+    tr.appendChild(el("td","mk", marks.join(" ")));
+    table.appendChild(tr);
+  });
+  wrap.appendChild(table);
+  box.appendChild(wrap);
+
+  if(r.truncatedRows){
+    box.appendChild(el("div","muted","共 " + r.totalRows + " 行，只显示前 " + r.rows.length + " 行"));
+  }
+
+  const cols = (r.header || []).filter((x) => x !== "");
+  if(cols.length){
+    const line = el("div","muted");
+    line.appendChild(document.createTextNode("识别到的表头（" + cols.length + " 列）："));
+    for(const c of cols){
+      const code = document.createElement("code");
+      code.textContent = c;
+      line.appendChild(code);
+      line.appendChild(document.createTextNode(" "));
+    }
+    box.appendChild(line);
+  } else {
+    box.appendChild(el("div","muted err","这一行读不到任何列名，请换一行。"));
+  }
+
+  if(taskId){
+    const actions = el("div","actions");
+    actions.appendChild(el("span","sp",""));
+    const btn = el("button","primary","保存这个结构");
+    btn.onclick = () => saveStructure(taskId);
+    actions.appendChild(btn);
+    box.appendChild(actions);
+  }
+}
+
+/** 已有任务：把三个行号（标题/表头/签名）一起写回任务 */
+async function saveStructure(taskId){
+  const sv = structureValues();
+  const r = await api("/api/task/update", {method:"POST",headers:{"Content-Type":"application/json"},
+    body: JSON.stringify({
+      id: taskId,
+      headerRow: sv.headerRow,
+      titleRows: sv.titleRows,
+      signatureRows: sv.signatureRows,
+    })});
+  toast(r.message, r.ok ? 2500 : 4000);
+  if(r.ok) load();
+}
+
+async function doCreate(){
+  const name = $("fName").value.trim();
+  if(!name){ toast("请填任务名称"); return; }
+  const colleges = CREATE_ORDER.slice();   // 顺序即合并 / 归集顺序
+  if(!colleges.length){ toast("请至少选择一个单位"); return; }
+
+  const btn = $("btnCreate");
+  btn.disabled = true; btn.textContent = "处理中…";
+  try{
+    // ---- 文件收集：只要关键词，不要样表 ----
+    if(IS_FILE){
+      const kws = ($("fKeywords").value || "").trim();
+      if(!kws){ toast("请填至少一个文件名关键词"); return; }
+      const r = await api("/api/task", {method:"POST",headers:{"Content-Type":"application/json"},
+        body: JSON.stringify({
+          name, kind: "file", fileKeywords: kws, colleges,
+          priority: Number($("fPriority").value) || 0,
+          autoAggregate: $("fAuto").checked,
+          workbenchTaskId: $("fWorkbench").value || "",
+        })});
+      if(r.ok){
+        toast("已创建文件收集任务：" + name + (r.workbenchLink && !r.workbenchLink.ok ? "（工作台关联稍后同步）" : ""));
+        $("fName").value = ""; $("fKeywords").value = ""; $("fWorkbench").value = "";
+        load();
+      } else toast("创建失败：" + r.message, 4000);
+      return;
+    }
+
+    if(!pendingFile){ toast("请上传样表"); return; }
+    const b64 = await fileToBase64(pendingFile);
+    const sv = structureValues();
+    const r = await api("/api/task", {method:"POST",headers:{"Content-Type":"application/json"},
+      body: JSON.stringify({
+        name, colleges, priority: Number($("fPriority").value) || 0,
+        autoAggregate: $("fAuto").checked,
+        headerRow: sv.headerRow,
+        titleRows: sv.titleRows,
+        signatureRows: sv.signatureRows,
+        sampleName: pendingFile.name, sampleBase64: b64,
+        workbenchTaskId: $("fWorkbench").value || "",
+      })});
+    if(r.ok){
+      toast("已创建任务：" + name + (r.workbenchLink && !r.workbenchLink.ok ? "（工作台关联稍后同步）" : ""));
+      $("fName").value = ""; pendingFile = null;
+      $("fWorkbench").value = "";
+      $("fFile").value = "";
+      $("fDropText").textContent = "点这里选择文件，或把 .xlsx / .xls 拖进来";
+      $("fTitleRows").value = ""; $("fHeaderRow").value = ""; $("fSignatureRows").value = "";
+      clearPreview();
+      $("fHeaderHint").textContent = "上传样表后自动识别";
+      load();
+    } else toast("创建失败：" + r.message, 4000);
+  } catch(e){
+    toast("创建失败：" + e.message, 4000);
+  } finally {
+    btn.disabled = false; btn.textContent = "创建任务";
+  }
+}
+
+/* ---------------- 文件收集：浏览 / 手动指派 ---------------- */
+
+/** 工作台待办下拉：只列还没被收集器关联过的任务。 */
+function renderWorkbenchSelect(){
+  const sel = $("fWorkbench");
+  if(!sel) return;
+  const keep = sel.value;
+  const linked = new Set((STATE.tasks || []).map(t => t.workbenchTaskId).filter(Boolean));
+  const tasks = (STATE.workbenchTasks || [])
+    .filter(t => t.id && !linked.has(t.id))
+    .sort((a,b) => String(b.startAt || b.createdAt || "").localeCompare(String(a.startAt || a.createdAt || "")));
+  sel.replaceChildren(new Option("— 不关联，建独立收集任务 —", ""));
+  for(const t of tasks){
+    const tag = t.status === "done" ? "已完成" : t.status === "doing" ? "进行中" : "待办";
+    sel.appendChild(new Option(`${t.title}（${tag}）`, t.id));
+  }
+  if(keep && [...sel.options].some(o => o.value === keep)) sel.value = keep;
+  $("fWorkbenchHint").textContent = tasks.length
+    ? `可关联 ${tasks.length} 个工作台待办；关联后直接复用它的任务文件夹。`
+    : "没有可关联的工作台待办；也可以不关联，单独建收集任务。";
+}
+
+/* ---------------- 编辑已有收集任务 ---------------- */
+
+let EDIT_TASK = null;
+
+function editFolderOf(t){
+  return t && t.folderPath ? String(t.folderPath).replace(/\\/g,"/").replace(/\/+$/,"") : "";
+}
+
+function renderEditWorkbench(t){
+  const sel = $("editWorkbench");
+  const keep = t.workbenchTaskId || "";
+  const tasks = (STATE.workbenchTasks || []).filter(x =>
+    !x.collectorTaskId || x.collectorTaskId === t.id || x.id === keep);
+  sel.replaceChildren(new Option("— 不关联工作台待办 —", ""));
+  for(const x of tasks){
+    const tag = x.collectorTaskId === t.id ? "当前关联" : (x.folderPath ? "有资料夹" : "无资料夹");
+    sel.appendChild(new Option(`${x.title}（${tag}）`, x.id));
+  }
+  if(keep && [...sel.options].some(o => o.value === keep)) sel.value = keep;
+  refreshEditHint();
+}
+
+function refreshEditHint(){
+  const t = EDIT_TASK;
+  const wbId = $("editWorkbench").value;
+  const wb = (STATE.workbenchTasks || []).find(x => x.id === wbId);
+  const oldFolder = editFolderOf(t);
+  const newFolder = wb ? editFolderOf({folderPath: wb.folderPath}) : "";
+  const differs = !!(wb && oldFolder && newFolder && oldFolder !== newFolder);
+  $("editMergeWrap").style.display = differs ? "block" : "none";
+  if(differs) $("editMerge").checked = true;
+  $("editHint").textContent = wb
+    ? (wb.folderPath
+        ? `复用工作台资料夹：${wb.folderPath}${differs ? "（旧资料夹会按选项迁移）" : ""}`
+        : "工作台任务还没有资料夹；先在任务台点「打开任务文件夹」创建，否则两边仍可能各建一个")
+    : "不关联时，当前收集任务继续用自己的资料夹。";
+}
+
+function openTaskEditor(t){
+  EDIT_TASK = t;
+  $("editId").value = t.id;
+  $("editName").value = t.name || "";
+  $("editPriority").value = t.priority || 0;
+  $("editAuto").checked = t.autoAggregate !== false;
+  renderEditWorkbench(t);
+  $("editMask").style.display = "flex";
+}
+
+function closeTaskEditor(){
+  $("editMask").style.display = "none";
+  EDIT_TASK = null;
+}
+
+$("editWorkbench").onchange = refreshEditHint;
+$("btnEditCancel").onclick = closeTaskEditor;
+$("editMask").onclick = (e) => { if(e.target === $("editMask")) closeTaskEditor(); };
+$("btnEditSave").onclick = async () => {
+  if(!EDIT_TASK) return;
+  const body = {
+    id: EDIT_TASK.id,
+    name: $("editName").value.trim(),
+    priority: Number($("editPriority").value) || 0,
+    autoAggregate: $("editAuto").checked,
+    workbenchTaskId: $("editWorkbench").value || "",
+    mergeFolder: $("editMergeWrap").style.display !== "none" && $("editMerge").checked,
+  };
+  const r = await api("/api/task/update", {method:"POST", headers:{"Content-Type":"application/json"},
+    body: JSON.stringify(body)});
+  if(!r.ok){ toast(r.message || "保存失败", "err", 5000); return; }
+  closeTaskEditor();
+  toast(r.message || "已保存", "ok", 5000);
+  load();
+};
+
+/** 填充「浏览学院目录」的两个下拉框（每次 load 刷新一次，但保留用户已选的） */
+function renderBrowseSelects(){
+  if(!IS_FILE) return;
+  const selT = $("bTask"), selC = $("bCollege");
+  const keepT = selT.value, keepC = selC.value;
+
+  const tasks = (STATE.tasks || []).filter(t => t.kind === "file");
+  selT.replaceChildren(new Option("— 选择任务 —", ""));
+  for(const t of tasks) selT.appendChild(new Option(t.name, t.id));
+  if(keepT && [...selT.options].some(o => o.value === keepT)) selT.value = keepT;
+
+  const keep2 = selC.value;
+  selC.replaceChildren(new Option("— 选择学院 —", ""));
+  // 优先列该任务的目标单位（十有八九就是要翻这些），再补上全部单位
+  const t = tasks.find(x => x.id === selT.value);
+  const targets = t ? (t.colleges || []).map(c => c.college) : [];
+  const all = (STATE.colleges || []).map(String);
+  const list = [...new Set([...targets, ...all])];
+  for(const c of list) selC.appendChild(new Option(c, c));
+  if((keepC || keep2) && [...selC.options].some(o => o.value === (keepC || keep2))){
+    selC.value = keepC || keep2;
+  }
+}
+
+/** 列出所选学院归档目录里的文件 */
+async function browseFiles(){
+  const taskId = $("bTask").value;
+  const college = $("bCollege").value;
+  const source = $("bSource").value;
+  const box = $("browseList");
+  if(source === "college" && !college){ toast("请先选择学院"); return; }
+  box.replaceChildren(el("div","muted","读取目录…"));
+  const r = await api("/api/file/browse", {method:"POST",headers:{"Content-Type":"application/json"},
+    body: JSON.stringify({taskId, college, source, limit: 200})});
+  if(!r.ok){ box.replaceChildren(el("div","muted err","读取失败：" + (r.message || ""))); return; }
+
+  box.replaceChildren();
+  box.appendChild(el("div","muted",
+    "目录：" + r.dir + "　共 " + r.files.length + " 个文件（按修改时间从新到旧，最多 200 个）"));
+  if(!r.files.length){
+    box.appendChild(el("div","empty","这个来源目录里没有文件。"));
+    return;
+  }
+
+  for(const f of r.files){
+    const row = el("div","frow");
+    const nameWrap = el("div","fname");
+    nameWrap.appendChild(document.createTextNode((f.isTable ? "📊 " : "📎 ") + f.fileName));
+    nameWrap.title = f.filePath;
+    row.appendChild(nameWrap);
+
+    const meta = el("div","fmeta");
+    meta.textContent = [fmtSize(f.size), fmtTime(f.at)].filter(Boolean).join(" · ");
+    row.appendChild(meta);
+
+    // 看内容：交给系统默认程序
+    const bOpen = el("button","sm","打开");
+    bOpen.title = "用系统默认程序打开这个文件";
+    bOpen.onclick = () => act("/api/file/reveal", { filePath: f.filePath }, "已在资源管理器中定位");
+    row.appendChild(bOpen);
+
+    if(f.claimed){
+      row.appendChild(el("span","pill ok","已收"));
+    } else {
+      const bAdd = el("button","sm primary","收进来");
+      bAdd.title = taskId ? "登记为该任务 / 该学院的已收文件" : "请先在左边选择任务";
+      bAdd.onclick = async () => {
+        if(!taskId){ toast("请先选择任务"); return; }
+        const rr = await api("/api/file/assign", {method:"POST",headers:{"Content-Type":"application/json"},
+          body: JSON.stringify({taskId, college, filePath: f.filePath})});
+        toast(rr.message);
+        if(rr.ok){ load(); browseFiles(); }
+      };
+      row.appendChild(bAdd);
+    }
+    box.appendChild(row);
+  }
+}
+
+/** 按当前视图调整页面：标题、导航链接、表格/文件专属区块 */
+function applyMode(){
+  $("hdrTitle").textContent = IS_FILE ? "📎 文件收集" : "📥 学院文件收集";
+  document.title = IS_FILE ? "文件收集 · 工作台" : "学院文件收集 · 工作台";
+  const nav = $("navSwitch");
+  nav.href = IS_FILE ? "/" : "/files";
+  nav.textContent = IS_FILE ? "📊 表格收集 →" : "📎 文件收集 →";
+
+  $("tableOnly").style.display = IS_FILE ? "none" : "";
+  $("fileOnly").style.display = IS_FILE ? "" : "none";
+  $("browseSec").style.display = IS_FILE ? "" : "none";
+  $("newTaskTitle").textContent = IS_FILE ? "新建文件收集任务" : "新建收集任务";
+  $("fAutoText").textContent = IS_FILE ? "收齐后自动归集" : "收齐后自动汇总";
+}
+
+async function doSaveCfg(){
+  const r = await api("/api/config", {method:"POST",headers:{"Content-Type":"application/json"},
+    body: JSON.stringify({
+      threshold: Number($("cThreshold").value),
+      outputDir: $("cOutputDir").value,
+      autoAggregate: $("cAuto").checked,
+      notifyEnabled: $("cNotify").checked,
+      taskFolderRoot: $("cTaskFolderRoot").value,
+      taskFolderMode: $("cTaskFolderMode").value,
+      aggregateIntoTasksFolder: $("cAggIntoFolder").checked,
+    })});
+  toast(r.message); if(r.ok) load();
+}
+
+async function load(){
+  const [r, w] = await Promise.all([api("/api/state"), api("/api/workbench/tasks").catch(() => ({ok:false}))]);
+  if(!r.ok){ toast("读取状态失败：" + r.message); return; }
+  STATE = r;
+  if(w && w.ok) STATE.workbenchTasks = w.tasks || [];
+  // 注意渲染顺序：已收清单在待确认之前，保持"已收 → 待处理"的阅读流
+  renderTasks(); renderArchived(); renderCollected(); renderPending(); renderIgnored();
+  renderColleges(); renderConfig(); renderBrowseSelects(); renderWorkbenchSelect();
+  $("hdrTime").textContent = "刷新于 " + new Date().toLocaleTimeString("zh-CN");
+}
+
+/* ---------------- 事件绑定 ---------------- */
+
+$("btnRefresh").onclick = load;
+$("btnCreate").onclick = doCreate;
+$("btnSaveCfg").onclick = doSaveCfg;
+$("fWorkbench").onchange = () => {
+  const id = $("fWorkbench").value;
+  const t = (STATE.workbenchTasks || []).find(x => x.id === id);
+  if(t){
+    $("fName").value = t.title;
+    $("fWorkbenchHint").textContent = t.folderPath
+      ? `复用工作台任务文件夹：${t.folderPath}（可以改收集任务名，仍用这个资料夹）`
+      : `工作台任务还没有资料夹，将按它的标题创建同一个任务文件夹（${t.title}）`;
+  } else {
+    $("fWorkbenchHint").textContent = "只在收集器建一个任务，不会在工作台重复建文件夹。";
+  }
+};
+
+// 合并顺序工具栏（作用于右侧被高亮的那一行）
+$("btnOrderUp").onclick = () => { if(CUR_ORDER_IDX > 0) moveInOrder(CUR_ORDER_IDX, -1); };
+$("btnOrderDown").onclick = () => { if(CUR_ORDER_IDX >= 0) moveInOrder(CUR_ORDER_IDX, 1); };
+$("btnOrderTop").onclick = () => { if(CUR_ORDER_IDX > 0) moveInOrder(CUR_ORDER_IDX, -CUR_ORDER_IDX); };
+// 打开任务资料夹根目录
+$("btnOpenRoot").onclick = () => openFolder({});
+// 筛选框：本地过滤，不重新拉接口（打字即时生效）
+$("collectedFilter").oninput = renderCollected;
+// 清理待确认里的失效条目（文件已删 / 已被认领）
+$("btnPrune").onclick = async () => {
+  const r = await api("/api/pending/prune", {method:"POST",headers:{"Content-Type":"application/json"}, body:"{}"});
+  toast(r.message); if(r.ok) load();
+};
+// 已忽略 → 全部升级为「彻底忽略」（第二步）
+$("btnPromoteAll").onclick = async () => {
+  const soft = (STATE.ignored || []);
+  if(!soft.length){ toast("列表里没有可升级的条目"); return; }
+  if(!confirm(`把列表里这 ${soft.length} 条「忽略」全部升级为「彻底忽略」？\n\n· 它们会从列表消失，且不再参与识别\n· 这一步不可恢复（每条的「恢复」按钮也会一起没了）\n· 磁盘上的原文件不动`)) return;
+  const r = await api("/api/ignored/promote", {method:"POST",headers:{"Content-Type":"application/json"}, body:"{}"});
+  toast(r.message); if(r.ok) load();
+};
+
+// 清理「彻底忽略」的残留记录（收尾动作，不影响列表显示）
+$("btnPurgeIgnored").onclick = async () => {
+  if(!confirm("清理「彻底忽略」的残留记录？\n\n· 只删 progress.json 里的名单记录，磁盘文件不动\n· 清理后这些文件如果被重新扫到，会重新进入「待确认」\n\n（这一步只是收尾，不做也不影响使用）")) return;
+  const r = await api("/api/ignored/purge", {method:"POST",headers:{"Content-Type":"application/json"}, body:"{}"});
+  toast(r.message); if(r.ok) load();
+};
+
+// 归档区 → 全部彻底删除（第二步）
+$("btnPurgeAllArchived").onclick = async () => {
+  const list = (STATE.archivedTasks || []);
+  if(!list.length){ toast("归档区本来就是空的"); return; }
+  if(!confirm(`彻底删除归档区全部 ${list.length} 个任务？\n\n· 任务与进度记录会从收集器抹掉，不可恢复\n· 磁盘上的原表（QQ_files）和汇总文件（output 目录）都不会被删\n\n如果只是想收起来，用每条的「取消归档」。`)) return;
+  const r = await api("/api/task/purge", {method:"POST",headers:{"Content-Type":"application/json"},
+    body: JSON.stringify({all:true})});
+  toast(r.message); if(r.ok) load();
+};
+
+$("fDrop").onclick = () => $("fFile").click();
+$("fFile").onchange = (e) => {
+  const f = e.target.files[0];
+  if(f){ pendingFile = f; $("fDropText").textContent = "已选择：" + f.name + "（" + Math.round(f.size/1024) + " KB）"; autoPreview(); }
+};
+["dragenter","dragover"].forEach(ev => $("fDrop").addEventListener(ev, (e) => {
+  e.preventDefault(); $("fDrop").classList.add("on");
+}));
+["dragleave","drop"].forEach(ev => $("fDrop").addEventListener(ev, (e) => {
+  e.preventDefault(); $("fDrop").classList.remove("on");
+}));
+$("fDrop").addEventListener("drop", (e) => {
+  const f = e.dataTransfer.files[0];
+  if(!f) return;
+  if(!/\.(xlsx|xls)$/i.test(f.name)){ toast("样表必须是 .xlsx 或 .xls", 3500); return; }
+  pendingFile = f;
+  $("fDropText").textContent = "已选择：" + f.name + "（" + Math.round(f.size/1024) + " KB）";
+  autoPreview();
+});
+
+/* ---- 表格结构：标题行 / 表头行 / 签名栏 ---- */
+$("btnPreview").onclick = async () => {
+  if(!pendingFile){ toast("请先选择样表"); return; }
+  // syncInputs=false：用户已经手动填了行号，不要再被自动识别覆盖回去
+  await showPreview({ sampleBase64: await fileToBase64(pendingFile), name: pendingFile.name, syncInputs: false });
+};
+
+// 选了文件就自动识别一次，并把识别结果填进三个框 —— 省一次点击
+// ⚠️ 这一步就是"自动识别后把行号显示出来"的关键：以前存的是 'auto'，
+//    界面上永远只显示"自动"，用户看不到识别成第几行，也没法在此基础上微调。
+async function autoPreview(){
+  if(!pendingFile) return;
+  $("fHeaderHint").textContent = "已自动识别，可改行号后重新预览";
+  try{
+    await showPreview({ sampleBase64: await fileToBase64(pendingFile), name: pendingFile.name });
+  } catch(e){ /* showPreview 内部已提示 */ }
+}
+
+// 改了任一结构输入框 → 立刻按新行号重新预览
+for(const id of ["fTitleRows", "fHeaderRow", "fSignatureRows"]){
+  $(id).onchange = async () => {
+    if(pendingFile) await showPreview({ sampleBase64: await fileToBase64(pendingFile), name: pendingFile.name, syncInputs: false });
+  };
+}
+
+/* ---- 按视图切换（表格收集 / 文件收集）---- */
+applyMode();
+
+/* ---- 文件收集：浏览学院目录 ---- */
+$("btnBrowse").onclick = browseFiles;
+$("bTask").onchange = () => { renderBrowseSelects(); $("browseList").replaceChildren(); };
+$("bCollege").onchange = () => { $("browseList").replaceChildren(); };
+$("bSource").onchange = () => { $("browseList").replaceChildren(); };
+$("btnAssignPath").onclick = async () => {
+  const taskId = $("bTask").value, college = $("bCollege").value;
+  const filePath = ($("bFilePath").value || "").trim();
+  if(!taskId){ toast("请先选择任务"); return; }
+  if(!college){ toast("请先选择学院"); return; }
+  if(!filePath){ toast("请粘贴完整文件路径"); return; }
+  const r = await api("/api/file/assign", {method:"POST",headers:{"Content-Type":"application/json"},
+    body: JSON.stringify({taskId, college, filePath})});
+  toast(r.message, r.ok ? "ok" : "err", 4000);
+  if(r.ok){ $("bFilePath").value = ""; load(); }
+};
+
+load();
+setInterval(load, 6000);
+</script>
+</body>
+</html>
+

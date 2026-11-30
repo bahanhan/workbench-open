@@ -1,0 +1,55 @@
+{
+  "version": 1,
+  "note": "新建任务的三个大类。后续要加第四类＝在 kinds 里加一条记录，UI 自动出现，不改代码。AI 提交待办时也可带 task_kind 字段指定大类。",
+  "default_code": "flow",
+  "kinds": [
+    {
+      "code": "flow",
+      "name": "流程任务",
+      "order": 10,
+      "desc": "有明确环节和截止的一次性工作（最常用）",
+      "task_kind": "flow",
+      "is_routine": 0,
+      "archive_policy": "final",
+      "template_code": "general",
+      "phase_mode": "additive",
+      "default_phase_codes": ["collect_e", "collect_p", "deliver"],
+      "show_phases": true,
+      "show_presets": true,
+      "show_routine_kind": false,
+      "create_folder_default": 0
+    },
+    {
+      "code": "routine",
+      "name": "例程任务",
+      "order": 20,
+      "desc": "长期循环；到点自动生成子任务并调用工具",
+      "task_kind": "routine",
+      "is_routine": 1,
+      "archive_policy": "none",
+      "template_code": "routine-daily",
+      "phase_mode": "additive",
+      "default_phase_codes": ["collect_e"],
+      "show_phases": true,
+      "show_presets": false,
+      "show_routine_kind": true,
+      "create_folder_default": 0
+    },
+    {
+      "code": "blank",
+      "name": "即时任务",
+      "order": 30,
+      "desc": "即时短任务：默认带一个「业务对接」环节；需要报送、汇总等再加",
+      "task_kind": "blank",
+      "is_routine": 0,
+      "archive_policy": "final",
+      "template_code": "blank",
+      "phase_mode": "additive",
+      "default_phase_codes": ["biz_contact"],
+      "show_phases": true,
+      "show_presets": false,
+      "show_routine_kind": false,
+      "create_folder_default": 0
+    }
+  ]
+}

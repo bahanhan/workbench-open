@@ -1,0 +1,26 @@
+{
+  "channels": [
+    {
+      "id": "yjs",
+      "label": "研究生处",
+      "media": "研究生处官网",
+      "children": [
+        { "id": "news", "label": "新闻动态" },
+        { "id": "student", "label": "学生工作" }
+      ]
+    },
+    {
+      "id": "xyjw",
+      "label": "校园经纬",
+      "media": "校园经纬",
+      "children": []
+    },
+    {
+      "id": "demo",
+      "label": "示例大学",
+      "media": "示例大学官网",
+      "children": []
+    }
+  ]
+}
+

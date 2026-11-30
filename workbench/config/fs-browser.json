@@ -1,0 +1,17 @@
+{
+  "version": 2,
+  "allow_absolute": false,
+  "allowed_roots": [
+    { "id": "workspace", "label": "示例工作区", "path": ".", "note": "项目根" },
+    { "id": "qq_files", "label": "示例 QQ 文件", "path": "sample-data/QQ_files", "note": "收集器落盘根目录" },
+    { "id": "pictures", "label": "示例图片", "path": "sample-data/图片", "note": "本地图片扫描入口" },
+    { "id": "desktop", "label": "桌面", "path": "%USERPROFILE%/Desktop", "note": "本机桌面快捷入口" },
+    { "id": "documents", "label": "文档", "path": "%USERPROFILE%/Documents", "note": "本机文档快捷入口" }
+  ],
+  "start_dir": "sample-data/QQ_files",
+  "exclude_dirs": [".git", "node_modules", "__pycache__", "backups", "tool-logs"],
+  "exclude_names": ["~$", ".tmp", ".lnk", "desktop.ini", "Thumbs.db"],
+  "max_entries": 400,
+  "default_exts": [".xlsx", ".xls", ".docx", ".doc", ".pdf", ".pptx", ".csv"],
+  "note": "示例配置默认不允许浏览整盘；正式使用时按需打开 allow_absolute。"
+}

@@ -1,0 +1,356 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>手动同步 · 工作台</title>
+<style>
+  :root {
+    --bg: #f6f7f9; --card: #fff; --line: #e5e7eb; --fg: #1f2328;
+    --dim: #6b7280; --blue: #2563eb; --ok: #059669; --warn: #d97706; --err: #dc2626;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--fg);
+    font: 14px/1.6 system-ui, -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif;
+  }
+  .page { max-width: 1020px; margin: 0 auto; padding: 22px 20px 60px; }
+  .head { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; margin-bottom: 6px; }
+  h1 { font-size: 20px; margin: 0; }
+  .head .sp { flex: 1; }
+  a.link { color: var(--blue); text-decoration: none; font-size: 13px; }
+  a.link:hover { text-decoration: underline; }
+  .sub { color: var(--dim); font-size: 13px; margin-bottom: 18px; }
+
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 16px 18px; margin-bottom: 16px; }
+  .card h2 { font-size: 15px; margin: 0 0 4px; display: flex; align-items: center; gap: 8px; }
+  .card .hint { color: var(--dim); font-size: 12.5px; margin-bottom: 12px; }
+  .card.primary { border-left: 3px solid var(--blue); }
+
+  .info { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 10px 18px; }
+  .info .kv { font-size: 13px; }
+  .info .k { color: var(--dim); font-size: 12px; }
+  .info .v { word-break: break-all; }
+  .badge { display: inline-block; padding: 1px 8px; border-radius: 20px; font-size: 11.5px; }
+  .badge.ok { background: #ecfdf5; color: #065f46; border: 1px solid #a7f3d0; }
+  .badge.err { background: #fef2f2; color: #991b1b; border: 1px solid #fecaca; }
+
+  label.f { display: block; font-size: 12.5px; color: var(--dim); margin: 10px 0 4px; }
+  input[type=text], input[type=number], select {
+    width: 100%; padding: 7px 10px; border: 1px solid var(--line);
+    border-radius: 7px; font-size: 13px; font-family: inherit; background: #fff; color: var(--fg);
+  }
+  .row { display: flex; gap: 12px; flex-wrap: wrap; }
+  .row > div { flex: 1; min-width: 170px; }
+  .chk { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--fg); margin-top: 10px; }
+
+  .actions { display: flex; align-items: center; gap: 10px; margin-top: 14px; flex-wrap: wrap; }
+  .sp { flex: 1; }
+  button {
+    font: inherit; font-size: 13px; padding: 7px 15px; border-radius: 8px;
+    border: 1px solid var(--line); background: #fff; color: var(--fg); cursor: pointer;
+  }
+  button:hover:not(:disabled) { background: #f3f4f6; }
+  button.primary { background: var(--blue); border-color: var(--blue); color: #fff; }
+  button.primary:hover:not(:disabled) { background: #1d4ed8; }
+  button:disabled { opacity: .55; cursor: not-allowed; }
+
+  .out { margin-top: 14px; display: none; }
+  .out.on { display: block; }
+  .out-head { display: flex; align-items: center; gap: 8px; font-size: 12.5px; color: var(--dim); margin-bottom: 6px; }
+  pre {
+    margin: 0; background: #0f172a; color: #e2e8f0; border-radius: 8px;
+    padding: 12px 14px; font-size: 12px; line-height: 1.55;
+    max-height: 360px; overflow: auto; white-space: pre-wrap; word-break: break-word;
+  }
+  pre.err { background: #2a1114; color: #fecdd3; }
+  .spin { display: inline-block; width: 13px; height: 13px; border: 2px solid rgba(255,255,255,.4);
+          border-top-color: #fff; border-radius: 50%; animation: sp .8s linear infinite; vertical-align: -2px; }
+  @keyframes sp { to { transform: rotate(360deg); } }
+</style>
+</head>
+<body>
+<div class="page">
+
+  <div class="head">
+    <h1>🔄 手动同步</h1>
+    <span class="sp"></span>
+    <a class="link" href="/">← 返回脚本状态面板</a>
+  </div>
+  <div class="sub">
+    同步监听名单、拉取历史记录、提取联系方式、发现新联系人 / 退群 —— 手动操作集中在这里。
+  </div>
+
+  <!-- 概况 -->
+  <div class="card">
+    <h2>📇 当前数据概况 <span class="sp"></span>
+      <button id="btnReload" style="font-size:12.5px;padding:4px 11px">刷新</button>
+    </h2>
+    <div class="info" id="info"><span class="dim">加载中…</span></div>
+  </div>
+
+  <!-- ① 同步监听名单 -->
+  <div class="card primary">
+    <h2>① 同步监听名单</h2>
+    <div class="hint">
+      你改完 <code>config/contacts.xlsx</code> 后点这里：会**重新读取**联系人表，
+      把白名单里新增账号（以及群）的历史消息与文件拉回本地。
+      已处理过的会按 message_id 自动跳过，不会重复下载。
+    </div>
+    <div class="row">
+      <div>
+        <label class="f">回看天数（默认 15）</label>
+        <input type="number" id="wlDays" min="1" max="60" placeholder="15">
+      </div>
+      <div>
+        <label class="f">范围</label>
+        <select id="wlScope">
+          <option value="all">私聊 + 群（推荐）</option>
+          <option value="users">仅私聊</option>
+          <option value="groups">仅群</option>
+        </select>
+      </div>
+    </div>
+    <label class="chk"><input type="checkbox" id="wlDry"> 只预览，不落盘</label>
+    <div class="actions">
+      <button class="primary" id="btnWhitelist">开始同步</button>
+      <span class="muted" style="font-size:12.5px;color:var(--dim)">首次或久未同步会比较久（逐个会话拉取）</span>
+    </div>
+    <div class="out" id="out-whitelist">
+      <div class="out-head"><span id="st-whitelist">—</span></div>
+      <pre id="pre-whitelist"></pre>
+    </div>
+  </div>
+
+  <!-- ② 拉取记录 -->
+  <div class="card primary">
+    <h2>② 拉取记录</h2>
+    <div class="hint">
+      补拉历史消息。可留空 = 全量（等同①的范围）；也可填指定 QQ / 群号，
+      用于某次落盘失败后单独补一次。多个用逗号分隔。
+    </div>
+    <div class="row">
+      <div style="flex:2">
+        <label class="f">指定联系人 / 群号（留空 = 全量）</label>
+        <input type="text" id="pQQ" placeholder="例如 100000001 或 100000001,100000002（群号也可）">
+      </div>
+      <div>
+        <label class="f">回看天数</label>
+        <input type="number" id="pDays" min="1" max="60" placeholder="15">
+      </div>
+    </div>
+    <div class="row">
+      <div>
+        <label class="f">范围</label>
+        <select id="pScope">
+          <option value="all">私聊 + 群</option>
+          <option value="users">仅私聊</option>
+          <option value="groups">仅群</option>
+        </select>
+      </div>
+      <div style="flex:2"></div>
+    </div>
+    <label class="chk"><input type="checkbox" id="pDry"> 只预览，不落盘</label>
+    <div class="actions">
+      <button class="primary" id="btnPull">开始拉取</button>
+    </div>
+    <div class="out" id="out-pull">
+      <div class="out-head"><span id="st-pull">—</span></div>
+      <pre id="pre-pull"></pre>
+    </div>
+  </div>
+
+  <!-- ③ 提取联系方式 -->
+  <div class="card primary">
+    <h2>③ 提取联系方式</h2>
+    <div class="hint">
+      从聊天记录里抓出电话、邮箱、系统网址、账号线索。只读，不改任何数据。
+      输出的 xlsx / md 落在项目根目录。
+    </div>
+    <div class="row">
+      <div>
+        <label class="f">回看天数（留空 = 全部历史）</label>
+        <input type="number" id="cDays" min="1" max="365" placeholder="全部">
+      </div>
+      <div>
+        <label class="f">输出格式</label>
+        <select id="cFormat">
+          <option value="xlsx">Excel（.xlsx，推荐）</option>
+          <option value="md">Markdown（.md）</option>
+          <option value="screen">只显示在页面（不落盘）</option>
+        </select>
+      </div>
+      <div>
+        <label class="f">输出文件名（xlsx 时可用）</label>
+        <input type="text" id="cOut" placeholder="留空自动按日期命名">
+      </div>
+    </div>
+    <label class="chk"><input type="checkbox" id="cUpdateKnown"> 把本次结果记为「已见过」（下次只标新增）</label>
+    <div class="actions">
+      <button class="primary" id="btnContacts">开始提取</button>
+      <span style="font-size:12.5px;color:var(--dim)">结果会先列 🆕 新增项，再列全部</span>
+    </div>
+    <div class="out" id="out-contacts">
+      <div class="out-head"><span id="st-contacts">—</span></div>
+      <pre id="pre-contacts"></pre>
+    </div>
+  </div>
+
+  <!-- ④ 发现联系人 / 退群 -->
+  <div class="card primary">
+    <h2>④ 发现联系人 / 退群</h2>
+    <div class="hint">
+      从 NapCat 拉取当前好友和群列表，只把<b>第一次运行之后新增</b>的 QQ / 群追加到
+      <code>contacts.xlsx</code>，监听默认“否”；群从列表消失时标“已退群”并关监听。
+      第一次实际运行只建立基线，不会追溯已有好友/群。
+    </div>
+    <label class="chk"><input type="checkbox" id="dDry"> 只看预览，不写联系人/状态</label>
+    <div class="actions">
+      <button class="primary" id="btnDiscover">开始发现</button>
+      <span style="font-size:12.5px;color:var(--dim)">不会拉历史消息，也不会自动开启监听</span>
+    </div>
+    <div class="out" id="out-discover">
+      <div class="out-head"><span id="st-discover">—</span></div>
+      <pre id="pre-discover"></pre>
+    </div>
+  </div>
+
+</div>
+
+<script>
+(function () {
+  'use strict';
+
+  var $ = function (id) { return document.getElementById(id); };
+
+  function esc(s) { return String(s == null ? '' : s); }
+
+  /** 跑一个任务并把输出渲染到对应卡片 */
+  async function run(payload, outId) {
+    var out = $('out-' + outId);
+    var pre = $('pre-' + outId);
+    var st = $('st-' + outId);
+    // 任务跑的时候禁用所有按钮，避免重复点
+    var btns = document.querySelectorAll('button');
+    for (var i = 0; i < btns.length; i++) { btns[i].disabled = true; }
+
+    out.classList.add('on');
+    pre.className = '';
+    pre.textContent = '运行中…';
+    st.textContent = '⏳ 正在执行…';
+
+    try {
+      var res = await fetch('/api/sync/run', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      var data = await res.json();
+      pre.textContent = esc(data.output) || '(无输出)';
+      if (data.ok) {
+        pre.className = '';
+        st.textContent = '✓ ' + (data.message || '完成') + '　耗时 ' + (data.elapsedMs / 1000).toFixed(1) + 's';
+      } else {
+        pre.className = 'err';
+        st.textContent = '✗ ' + (data.message || '失败') + '　耗时 ' + ((data.elapsedMs || 0) / 1000).toFixed(1) + 's';
+      }
+    } catch (e) {
+      pre.className = 'err';
+      pre.textContent = String(e && e.message ? e.message : e);
+      st.textContent = '✗ 请求失败';
+    } finally {
+      for (var j = 0; j < btns.length; j++) { btns[j].disabled = false; }
+      loadInfo();
+    }
+  }
+
+  function numOrNull(v) {
+    var n = Number(v);
+    return Number.isFinite(n) && n > 0 ? n : null;
+  }
+
+  // ---------- 概况 ----------
+  async function loadInfo() {
+    var box = $('info');
+    try {
+      var r = await fetch('/api/sync/info');
+      var d = await r.json();
+      if (!d.ok) {
+        box.innerHTML = '<span class="badge err">读取失败</span> ' + esc(d.error || '');
+        return;
+      }
+      var c = d.contacts || {};
+      var w = d.whitelist || {};
+      var g = d.logs || {};
+      var ds = d.discovery || {};
+      box.innerHTML = [
+        kv('联系人表', (c.total || 0) + ' 条 / ' + (c.colleges || []).length + ' 个单位',
+           (c.exists ? '<span class="badge ok">已读取</span>' : '<span class="badge err">文件不存在</span>')),
+        kv('最后修改', c.mtime ? new Date(c.mtime).toLocaleString('zh-CN') : '—', ''),
+        kv('监听白名单', (w.users || 0) + ' 个私聊 · ' + (w.groups || 0) + ' 个群',
+           w.error ? '<span class="badge err">' + esc(w.error) + '</span>' : ''),
+        kv('联系人发现', ds.exists ? '基线 ' + (ds.seen_users || 0) + ' 人 / ' + (ds.seen_groups || 0) + ' 群' : '尚未建立基线',
+           ds.exists ? '上次 ' + (ds.last_run_at || '—') : '<span class="badge err">首次运行只建基线</span>'),
+        kv('日志覆盖', (g.first || '—') + ' ~ ' + (g.last || '—'),
+           (g.days || 0) + ' 天 · ' + (g.messages || 0) + ' 条'),
+        kv('联系人表路径', c.path || '—', ''),
+        kv('日志目录', g.dir || '—', ''),
+      ].join('');
+    } catch (e) {
+      box.innerHTML = '<span class="badge err">请求失败</span> ' + esc(e && e.message ? e.message : e);
+    }
+  }
+
+  function kv(k, v, extra) {
+    return '<div class="kv"><div class="k">' + esc(k) + '</div><div class="v">' + esc(v) +
+      (extra ? ' ' + extra : '') + '</div></div>';
+  }
+
+  // ---------- 绑定 ----------
+  $('btnReload').onclick = loadInfo;
+
+  $('btnWhitelist').onclick = function () {
+    var days = numOrNull($('wlDays').value);
+    run({
+      task: 'whitelist',
+      days: days,
+      scope: $('wlScope').value,
+      dry: $('wlDry').checked,
+    }, 'whitelist');
+  };
+
+  $('btnPull').onclick = function () {
+    var days = numOrNull($('pDays').value);
+    run({
+      task: 'pull',
+      qq: $('pQQ').value,
+      days: days,
+      scope: $('pScope').value,
+      dry: $('pDry').checked,
+    }, 'pull');
+  };
+
+  $('btnContacts').onclick = function () {
+    var days = numOrNull($('cDays').value);
+    var fmt = $('cFormat').value;
+    run({
+      task: 'contacts',
+      days: days,
+      format: fmt === 'screen' ? 'screen' : fmt,
+      outFile: $('cOut').value,
+      updateKnown: $('cUpdateKnown').checked,
+    }, 'contacts');
+  };
+
+  $('btnDiscover').onclick = function () {
+    run({
+      task: 'discover',
+      dry: $('dDry').checked,
+    }, 'discover');
+  };
+
+  loadInfo();
+})();
+</script>
+</body>
+</html>

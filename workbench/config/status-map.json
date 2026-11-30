@@ -1,0 +1,24 @@
+{
+  "version": 2,
+  "updated": "2026-11-16",
+  "collector": {
+    "submitted": "submitted",
+    "aggregated": "done",
+    "pending": "pending",
+    "rejected": "unknown",
+    "missing": "unknown",
+    "": "unknown"
+  },
+  "collector_task": {
+    "collecting": "doing",
+    "aggregated": "doing",
+    "archived": "done",
+    "": "doing"
+  },
+  "default": "unknown",
+  "preserve_confirmed": ["done"],
+  "electronic_status": ["unknown", "pending", "submitted", "done"],
+  "paper_status": ["unknown", "pending", "done"],
+  "task_status": ["draft", "planned", "doing", "blocked", "reviewing", "done", "cancelled"],
+  "note": "M4 实况映射。收集器 submitted=文件已收到并匹配，映射为 submitted（待人工确认），人工确认后才 done；aggregated=该任务已汇总，映射 done。preserve_confirmed 列出的人类已确认值在同步时绝不降级（D10）。collector_task 段供任务级状态参考，不写库。改映射只改本文件，不改代码。"
+}

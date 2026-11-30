@@ -1,0 +1,22 @@
+{
+  "version": "demo",
+  "host": "127.0.0.1",
+  "port": 6920,
+  "projectRoot": ".",
+  "nodePath": "node",
+  "dbPath": "workbench/data/workbench.db",
+  "contactsFile": "config/contacts.xlsx",
+  "fileRules": "workbench/config/file-rules.json",
+  "filesConfig": "workbench/config/files.json",
+  "collegeMatrix": "workbench/config/college-matrix.json",
+  "links": "workbench/config/links.json",
+  "importRules": "workbench/config/import-rules.json",
+  "calibrate": "workbench/config/calibrate.json",
+  "defaultDryRun": true,
+  "backupRetention": 7,
+  "note": "示例仓库配置：不含任何真实姓名、学号、账号或机构信息。正式使用时复制 config/app.local.json 覆盖本文件。"
+}
+
+
+
+

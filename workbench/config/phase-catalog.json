@@ -1,0 +1,50 @@
+{
+  "selection_mode": "additive",
+  "note": "M6：电子表汇总与纸质表汇总拆成两个独立环节。矩阵行严格跟随环节：有 collect_e 才显示电子表，有 collect_p 才显示纸质表；状态只有未交/已交、未通知/已通知，不再有“无需”。历史任务里残留的 collect 行按“两种都收”兼容显示，但新建任务不再提供。新增 biz_contact（业务对接）供即时任务手动加环节使用，不触发学院矩阵。2026-11-24：环节本身就是结项闸门，不再自动生成 check_items；踩坑提醒改由风险库按 phase_code 自动带出。2026-11-25：新增 reimburse（经费报账），只登记发票/报账材料，不触发学院矩阵；票据统一收进任务文件夹下的 票据/ 子文件夹，参与结项检查。",
+  "phases": [
+    {
+      "code": "design", "name": "表文设计", "sort_order": 10, "default_on": false
+    },
+    {
+      "code": "notify", "name": "通知下发", "sort_order": 20, "default_on": false
+    },
+    {
+      "code": "collect_e", "name": "电子表汇总", "sort_order": 30, "default_on": true
+    },
+    {
+      "code": "collect_p", "name": "纸质表汇总", "sort_order": 35, "default_on": true
+    },
+    {
+      "code": "deliver", "name": "材料报送", "sort_order": 40, "default_on": true
+    },
+    {
+      "code": "news", "name": "通讯新闻", "sort_order": 45, "default_on": false
+    },
+    {
+      "code": "reimburse", "name": "经费报账", "sort_order": 48, "default_on": false
+    },
+    {
+      "code": "biz_contact", "name": "业务对接", "sort_order": 50, "default_on": false
+    }
+  ],
+  "presets": [
+    { "code": "collect-e-deliver", "name": "电子表汇总 + 报送", "phases": ["collect_e", "deliver"] },
+    { "code": "collect-p-deliver", "name": "纸质表汇总 + 报送", "phases": ["collect_p", "deliver"] },
+    { "code": "collect-both-deliver", "name": "电子 + 纸质汇总 + 报送（最常用）", "phases": ["collect_e", "collect_p", "deliver"] },
+    { "code": "notify-collect-e-deliver", "name": "下发 + 电子表汇总 + 报送", "phases": ["notify", "collect_e", "deliver"] },
+    { "code": "notify-collect-both-deliver", "name": "下发 + 电子 + 纸质汇总 + 报送", "phases": ["notify", "collect_e", "collect_p", "deliver"] },
+    { "code": "full", "name": "文表设计 + 下发 + 电子 + 纸质 + 报送", "phases": ["design", "notify", "collect_e", "collect_p", "deliver"] },
+    { "code": "design-only", "name": "仅文表设计", "phases": ["design"] },
+    { "code": "notify-only", "name": "仅通知下发", "phases": ["notify"] },
+    { "code": "reimburse-only", "name": "仅经费报账", "phases": ["reimburse"] },
+    { "code": "blank", "name": "空白（不建环节）", "phases": [] }
+  ],
+  "routine_presets": [
+    { "code": "daily", "name": "按天", "rrule_hint": "FREQ=DAILY" },
+    { "code": "weekly", "name": "按周", "rrule_hint": "FREQ=WEEKLY" },
+    { "code": "monthly", "name": "按月", "rrule_hint": "FREQ=MONTHLY" },
+    { "code": "semester", "name": "按学期", "rrule_hint": "校历 term_start" },
+    { "code": "year", "name": "按学年", "rrule_hint": "校历 year_start" },
+    { "code": "custom", "name": "自定义", "rrule_hint": "" }
+  ]
+}

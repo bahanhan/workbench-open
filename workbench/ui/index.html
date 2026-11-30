@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>本地工作台 · 任务主线</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<div class="app">
+  <header class="top">
+    <div class="brand">
+      <span class="logo">W</span>
+      <div>
+        <h1>本地工作台</h1>
+        <div class="sub" id="hdr-sub">全本地 · 不上云 · 任务 · 工具 · 主数据 M5b</div>
+      </div>
+    </div>
+    <div class="top-actions">
+      <span class="badge" id="health-badge">检查中…</span>
+      <button class="btn" data-top="backup" title="整库复制一份到 workbench/data/backups/，出错时可用它恢复">备份</button>
+      <button class="btn" data-top="refresh">刷新</button>
+    </div>
+  </header>
+
+  <nav class="nav" id="nav"></nav>
+  <main id="main"><div class="loading">加载中…</div></main>
+
+  <div class="toast hidden" id="toast"></div>
+
+  <div class="modal hidden" id="modal">
+    <div class="modal-box">
+      <h3 id="modal-title">表单</h3>
+      <div id="modal-fields"></div>
+      <div class="modal-actions">
+        <button class="btn" id="modal-cancel">取消</button>
+        <button class="btn primary" id="modal-ok">确定</button>
+      </div>
+    </div>
+  </div>
+</div>
+<script src="/app.js"></script>
+</body>
+</html>

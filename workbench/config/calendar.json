@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "note": "日历周期筛选。新增一种周期＝在 ranges 里加一行，UI 下拉自动出现；M7 循环任务展开后可复用 same 结构。",
+  "week_start": 1,
+  "show_unscheduled": true,
+  "default_range": "30d",
+  "ranges": [
+    { "code": "week", "name": "未来 7 天", "mode": "rolling", "days": 7, "order": 10 },
+    { "code": "month", "name": "本月", "mode": "calendar_month", "order": 20 },
+    { "code": "30d", "name": "未来 30 天", "mode": "rolling", "days": 30, "order": 30 },
+    { "code": "semester", "name": "本学期", "mode": "semester", "order": 40 },
+    { "code": "all", "name": "全部", "mode": "all", "order": 50 },
+    { "code": "custom", "name": "自定义起止", "mode": "custom", "order": 60 }
+  ],
+  "legend": [
+    { "code": "overdue", "name": "已逾期", "color": "#b42318" },
+    { "code": "today", "name": "今天到期", "color": "#b45309" },
+    { "code": "soon", "name": "即将到期", "color": "#2563eb" },
+    { "code": "done", "name": "已完成 / 已归档", "color": "#0f766e" },
+    { "code": "approx", "name": "模糊日期（已推算）", "color": "#667085" }
+  ]
+}

@@ -1,0 +1,25 @@
+{
+  "threshold": 0.8,
+  "outputDir": "collector/output",
+  "pendingDir": "collector/pending",
+  "includeCollegeColumn": true,
+  "collegeColumnName": "来源学院",
+  "extraColumns": "append",
+  "notify": {
+    "enabled": false,
+    "users": []
+  },
+  "autoAggregate": true,
+  "defaultColleges": [
+    "示例A学院",
+    "示例B学院",
+    "示例C学院"
+  ],
+  "uiPort": 6910,
+  "uiHost": "127.0.0.1",
+  "taskFolderRoot": "sample-data/QQ_files",
+  "taskFolderPattern": "{date}{taskName}",
+  "taskFolderMode": "copy",
+  "aggregateIntoTasksFolder": true
+}
+

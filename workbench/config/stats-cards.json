@@ -1,0 +1,98 @@
+{
+  "version": 3,
+  "note": "主数据总览卡片：**一张卡 = 一个精确数值**，同尺寸、可点进去看名单。metric 支持 entities_total / by_type / count / status_count / filter_count / conflicts。多维表（按学院再拆状态）属于「一键查询与统计」，不要放这里，否则总览会被宽表带歪。用户自建卡片存在 stat_cards 表（界面「＋ 新建总览统计」），与这里的行合并显示。改完刷新即生效，不用改代码。",
+  "cards": [
+    {
+      "key": "entities_total",
+      "label": "实体总数",
+      "metric": "entities_total",
+      "hint": "{field_defs} 个字段定义"
+    },
+    {
+      "key": "student_total",
+      "label": "学生 · 全部",
+      "metric": "by_type",
+      "entity_type": "student",
+      "hint": "在学 / 休学 / 未报到 / 退学 / 毕业合计"
+    },
+    {
+      "key": "student_in_school",
+      "label": "学生 · 在学",
+      "metric": "status_count",
+      "entity_type": "student",
+      "status": "in_school",
+      "tone": "ok",
+      "hint": "当前在册在读"
+    },
+    {
+      "key": "student_leave",
+      "label": "学生 · 休学",
+      "metric": "status_count",
+      "entity_type": "student",
+      "status": "leave",
+      "tone": "warn",
+      "hint": "保留学籍、暂停学业"
+    },
+    {
+      "key": "student_not_reported",
+      "label": "学生 · 未报到",
+      "metric": "status_count",
+      "entity_type": "student",
+      "status": "not_reported",
+      "tone": "warn",
+      "hint": "录取未到校"
+    },
+    {
+      "key": "student_withdrawn",
+      "label": "学生 · 退学",
+      "metric": "status_count",
+      "entity_type": "student",
+      "status": "withdrawn",
+      "tone": "err",
+      "hint": "已退学，学籍不再保留"
+    },
+    {
+      "key": "teacher",
+      "label": "教师",
+      "metric": "by_type",
+      "entity_type": "teacher",
+      "hint": "含学院负责人 / 研工秘书"
+    },
+    {
+      "key": "joint",
+      "label": "联合培养",
+      "metric": "by_type",
+      "entity_type": "joint",
+      "hint": "外校在站，不计入 26/25 级"
+    },
+    {
+      "key": "account",
+      "label": "账号",
+      "metric": "by_type",
+      "entity_type": "account",
+      "hint": "凭证另见账号页"
+    },
+    {
+      "key": "pending",
+      "label": "待匹配",
+      "metric": "count",
+      "entity_type": "student",
+      "match_state": "pending",
+      "hint": "需人工裁决"
+    },
+    {
+      "key": "waived",
+      "label": "医保弃保",
+      "metric": "count",
+      "entity_type": "student",
+      "filters": { "field": "insurance", "op": "eq", "value": "no" },
+      "hint": "弃保汇总表口径"
+    },
+    {
+      "key": "conflicts",
+      "label": "待处理项",
+      "metric": "conflicts",
+      "hint": "字段冲突（已忽略的不计）"
+    }
+  ]
+}

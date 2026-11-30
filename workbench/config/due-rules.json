@@ -1,0 +1,35 @@
+{
+  "anchor": "created_at",
+  "defaultTime": "18:00",
+  "embedded": true,
+  "cnNumbers": {
+    "一": 1, "二": 2, "两": 2, "三": 3, "四": 4, "五": 5,
+    "六": 6, "七": 7, "八": 8, "九": 9, "十": 10,
+    "十一": 11, "十二": 12, "十五": 15, "二十": 20, "三十": 30
+  },
+  "relative": [
+    { "id": "asap", "patterns": ["尽快", "尽快处理", "越快越好", "马上", "立刻", "抓点紧"], "amount": 0, "unit": "day", "precision": "approx" },
+    { "id": "today", "patterns": ["今天", "今日", "当日"], "amount": 0, "unit": "day", "precision": "approx" },
+    { "id": "tomorrow", "patterns": ["明天", "次日"], "amount": 1, "unit": "day", "precision": "approx" },
+    { "id": "day-after-tomorrow", "patterns": ["后天"], "amount": 2, "unit": "day", "precision": "approx" },
+    { "id": "week", "patterns": ["一周后", "一星期后", "一周内", "一星期内", "下周"], "amount": 1, "unit": "week", "precision": "approx" },
+    { "id": "half-month", "patterns": ["半个月后", "半月后", "半个月内"], "amount": 15, "unit": "day", "precision": "approx" },
+    { "id": "month-end", "patterns": ["月底", "本月底", "月末"], "mode": "month_end", "precision": "approx" },
+    { "id": "semester-end", "patterns": ["学期末", "本学期末", "期末"], "mode": "calendar:term_end", "precision": "approx" },
+    { "id": "year-end", "patterns": ["学年末", "年底", "年末"], "mode": "calendar:year_end", "precision": "approx" }
+  ],
+  "numberUnits": [
+    { "id": "n-day", "pattern": "^(\\d+|[一二三四五六七八九十两]+)\\s*(天|日)\\s*(后|内|之内)?$", "unit": "day", "precision": "approx" },
+    { "id": "n-week", "pattern": "^(\\d+|[一二三四五六七八九十两]+)\\s*(周|个?星期)\\s*(后|内|之内)?$", "unit": "week", "precision": "approx" },
+    { "id": "n-month", "pattern": "^(\\d+|[一二三四五六七八九十两]+)\\s*个?月\\s*(后|内|之内)?$", "unit": "month", "precision": "approx" },
+    { "id": "weekday", "pattern": "^((?:本|下)?)\\s*(周|星期)\\s*([一二三四五六日天1-7])$", "mode": "weekday", "precision": "approx" }
+  ],
+  "absolute": [
+    "^\\d{4}-\\d{1,2}-\\d{1,2}([ T]\\d{1,2}:\\d{2})?",
+    "^\\d{4}年\\d{1,2}月\\d{1,2}日?",
+    "^\\d{1,2}月\\d{1,2}日",
+    "^\\d{1,2}.\\d{1,2}"
+  ],
+  "note": "M5c 起：整串解析 → 模糊说法 → 文中找日期（embedded）三级兜底；时间识别上午/下午/中午/晚上 + 2:30/2点半/14:30，缺省 defaultTime。『尽快』按今天算（approx，可在此删掉）。新增说法＝加一行，不改解析主干。"
+}
+

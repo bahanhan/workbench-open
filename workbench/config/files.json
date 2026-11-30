@@ -1,0 +1,26 @@
+{
+  "taskFolderRoot": "sample-data/QQ_files",
+  "archiveRoot": "sample-data/QQ_files/任务归档",
+  "routineRoot": "sample-data/QQ_files/长期任务",
+  "collegeFolderRoot": "sample-data/QQ_files",
+  "taskFolderPattern": "{date}{taskName}",
+  "archivePattern": "{date}{taskName}",
+  "ledgerFile": "任务总账.md",
+  "collegeSubfolderPattern": "{taskFolderName}",
+  "dateFormat": "yy.M.d",
+  "copyMode": "copy",
+  "collectorConfig": "collector/config.json",
+  "alignCollectorPattern": true,
+  "qqDownloadRoot": "sample-data/QQ_download",
+  "downloadDoneDir": "sample-data/QQ_download/已复制可删除",
+  "memoRoot": "sample-data/QQ_files/备忘库",
+  "libraryRoot": "sample-data/QQ_files/资料库",
+  "cleanupRoot": "sample-data/QQ_files/_待清理",
+  "localImageRoots": [
+    "sample-data/图片"
+  ],
+  "sandboxRoot": "",
+  "maxFileMB": 50,
+  "excludeNames": ["~$", ".tmp", ".lnk", "desktop.ini", "Thumbs.db"],
+  "note": "示例仓库：所有目录都在 sample-data 下。正式使用时改成自己的 QQ_files、QQ_download、图片目录。"
+}

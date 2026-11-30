@@ -1,0 +1,28 @@
+# 运行时数据，不提交
+workbench/data/
+collector/output/
+collector/pending/
+collector/tasks.json
+collector/progress.json
+runtime/
+logs/
+*.db
+*.db-wal
+*.db-shm
+
+# 本机配置与账号
+config/settings.local.json
+config/whitelist.json
+config/contacts-sync-state.json
+config/contacts.xlsx
+.env
+
+# 依赖与缓存
+node_modules/
+__pycache__/
+*.log
+
+# 工具二进制/打包产物（走 release 附件）
+workbench/tools/qq-mcp/
+workbench/tools/comm-publish/
+workbench/tools/*/node_modules/

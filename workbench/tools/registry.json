@@ -1,0 +1,5 @@
+{
+  "version": 1,
+  "note": "示例仓库工具注册表：默认没有工具。工具由 core/tool-runner.js 扫描 tools/*/manifest.json 自动出现；qq-mcp、comm-publish 走 release 附件，不进主仓。",
+  "tools": {}
+}
