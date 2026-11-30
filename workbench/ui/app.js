@@ -2123,7 +2123,7 @@ function taskFormFields(p, opts = {}) {
       tip: '按周默认周一 09:00，按月默认每月 1 日 09:00，创建后可在“改规则”里调整。按学期/学年/自定义暂按手动例程处理，不自动运行；收材料、等人交齐这类任务请选“手动（不自动运行）”。',
       showIf: v => !!kindByCode(v.task_kind)?.show_routine_kind },
     { key: 'delivery_text', label: '报送口（一行一个；可写 地址 | 显示名）', type: 'textarea',
-      default: dlText, placeholder: 'example-a@example.com | 学会秘书处\nexample-b@example.com | 学生材料',
+      default: dlText, placeholder: 'example-a@example.com | 示例科室\nexample-b@example.com | 示例联系人',
       tip: '双邮箱通知写两行；每行独立核销，全部核销才能结项',
       showIf: v => {
         const k = kindByCode(v.task_kind)
@@ -2609,7 +2609,7 @@ const A = {
   'add-delivery': () => openForm('新增报送口', [
     { key: 'channel', label: '类型', type: 'select', default: 'email',
       options: (S.meta.dicts.delivery_channel || []).map(o => ({ value: o.code, label: o.label })) },
-    { key: 'address', label: '邮箱 / 地址 / 地点', default: '', placeholder: 'example-a@example.com' },
+    { key: 'address', label: '邮箱 / 地址 / 地点', default: '', placeholder: 'example@example.com' },
     { key: 'address_label', label: '显示名', default: '', placeholder: '如：学会秘书处' },
     { key: 'materials_json', label: '材料清单（一行一项）', type: 'textarea', default: '',
       tip: '该出口专属材料；另一个出口请另加一行报送口' },
