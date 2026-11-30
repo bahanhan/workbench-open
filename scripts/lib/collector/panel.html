@@ -276,7 +276,7 @@
     </div>
     <div class="row" style="align-items:flex-end;margin-top:8px">
       <div style="flex:1"><label>找不到时，直接粘贴完整文件路径</label>
-        <input type="text" id="bFilePath" placeholder="例如：C:\path\to\file.xls">
+        <input type="text" id="bFilePath" placeholder="例如：D:\workbench-open\collector\samples\xxx.xls">
       </div>
       <div><button id="btnAssignPath">直接收进来</button></div>
     </div>
@@ -290,7 +290,7 @@
              style="width:190px;padding:5px 9px;font-size:12.5px">
     </h2>
     <div class="muted" style="margin-bottom:10px">
-      点学院名展开/收起。<b>移除</b>只解除登记，磁盘上的原文件不动，可以再指派回来。<br>
+      点学院名展开/收起。<b>未收学院也会列出来</b>，可以直接点「浏览并添加文件」手动挑选；<b>移除</b>只解除登记，磁盘上的原文件不动，可以再指派回来。<br>
       只显示<b>在办任务</b>；已归档任务的文件请到上面「已归档任务」里看（任务仍可下载）。
     </div>
     <div id="collected"></div>
@@ -695,18 +695,21 @@ function renderCollected(){
   const tasks = (STATE.tasks || []).filter(t => (t.kind === "file") === IS_FILE);
   const kw = ($("collectedFilter").value || "").trim().toLowerCase();
 
-  // 统计总数
-  let totalFiles = 0, totalColleges = 0;
-  for(const t of tasks) for(const c of t.colleges || []) if(c.status === "submitted"){ totalColleges++; totalFiles += (c.fileCount || 0); }
+  // 统计总数：应收学院全部算上；已收只看 status
+  let totalFiles = 0, totalColleges = 0, gotColleges = 0;
+  for(const t of tasks) for(const c of t.colleges || []){
+    totalColleges++;
+    if(c.status === "submitted"){ gotColleges++; totalFiles += (c.fileCount || 0); }
+  }
   $("collectedCount").textContent = totalColleges
-    ? `${totalColleges} 个学院 · ${totalFiles} 份文件` : "";
+    ? `已收 ${gotColleges}/${totalColleges} 个学院 · ${totalFiles} 份文件` : "";
 
   box.replaceChildren();
 
-  // 只显示「已停用之外」的任务；没有已收内容的任务直接跳过
-  const shown = tasks.filter(t => (t.fileTotal || 0) > 0);
+  // 不再只显示「已收」：应收学院全部列出来，空的显示未收，并可手动浏览添加文件
+  const shown = tasks.filter(t => (t.colleges || []).length > 0);
   if(!shown.length){
-    box.appendChild(el("div","empty","还没有收到任何文件。学院交表并被识别后，会出现在这里。"));
+    box.appendChild(el("div","empty","还没有在办任务。先到上面新建收集任务，再在这里按学院登记文件。"));
     return;
   }
 
@@ -718,20 +721,20 @@ function renderCollected(){
     group.appendChild(h);
 
     for(const c of t.colleges || []){
-      if(c.status !== "submitted") continue;
       // 筛选：学院名或任一文件名命中
       const hay = (c.college + " " + (c.files || []).map(f => f.fileName).join(" ")).toLowerCase();
       if(kw && !hay.includes(kw)) continue;
 
       const key = t.id + "||" + c.college;
       const item = el("div","col-item" + (OPEN_COLLEGES.has(key) ? " open" : ""));
+      const received = c.status === "submitted";
 
       const head = el("div","col-head");
       head.appendChild(el("span","arrow","▶"));
       head.appendChild(el("span","cname", c.college));
       head.appendChild(el("span","sp"));
       if((c.fileCount || 0) > 1) head.appendChild(el("span","pill n", `${c.fileCount} 份`));
-      head.appendChild(el("span","pill ok","已收"));
+      head.appendChild(el("span","pill " + (received ? "ok" : "no"), received ? "已收" : "未收"));
       if(c.manual) head.appendChild(el("span","by","手动指派"));
       head.onclick = () => {
         if(OPEN_COLLEGES.has(key)) OPEN_COLLEGES.delete(key); else OPEN_COLLEGES.add(key);
@@ -745,7 +748,7 @@ function renderCollected(){
         : (c.filePath ? [{filePath:c.filePath,fileName:c.fileName,at:c.at,similarity:c.similarity}] : []);
 
       if(!files.length){
-        body.appendChild(el("div","col-agg","（没有可显示的记录）"));
+        body.appendChild(el("div","col-agg","还没收到文件。可以手动浏览、选择文件归给这个学院。"));
       }
       for(const f of files){
         const row = el("div","frow" + (f.exists === false ? " missing" : ""));
@@ -778,6 +781,11 @@ function renderCollected(){
         body.appendChild(row);
       }
 
+      const add = el("button","sm primary","浏览并添加文件");
+      add.title = "打开下面的文件浏览区，按这个任务 / 学院挑文件登记；原文件不动";
+      add.onclick = () => openBrowseFor(t.id, c.college);
+      body.appendChild(add);
+
       if(c.aggregated){
         body.appendChild(el("div","col-agg" + (c.aggregated.stale ? " stale" : ""),
           c.aggregated.stale
@@ -791,7 +799,7 @@ function renderCollected(){
   }
 
   if(!box.childElementCount){
-    box.appendChild(el("div","empty", kw ? "没有匹配的学院或文件。" : "还没有收到任何文件。"));
+    box.appendChild(el("div","empty", kw ? "没有匹配的学院或文件。" : "还没有可展示的学院。"));
   }
 }
 
@@ -1485,13 +1493,27 @@ $("btnEditSave").onclick = async () => {
   load();
 };
 
+/** 从「各学院已收文件」点「浏览并添加」：直接带着任务/学院跳到浏览区 */
+function openBrowseFor(taskId, college){
+  const sec = $("browseSec");
+  if(!sec) return;
+  sec.style.display = "";
+  renderBrowseSelects();
+  $("bTask").value = taskId || "";
+  renderBrowseSelects();
+  $("bCollege").value = college || "";
+  $("bSource").value = "college";
+  $("browseList").replaceChildren();
+  sec.scrollIntoView({behavior:"smooth", block:"center"});
+  browseFiles();
+}
+
 /** 填充「浏览学院目录」的两个下拉框（每次 load 刷新一次，但保留用户已选的） */
 function renderBrowseSelects(){
-  if(!IS_FILE) return;
   const selT = $("bTask"), selC = $("bCollege");
   const keepT = selT.value, keepC = selC.value;
 
-  const tasks = (STATE.tasks || []).filter(t => t.kind === "file");
+  const tasks = (STATE.tasks || []);
   selT.replaceChildren(new Option("— 选择任务 —", ""));
   for(const t of tasks) selT.appendChild(new Option(t.name, t.id));
   if(keepT && [...selT.options].some(o => o.value === keepT)) selT.value = keepT;
@@ -1574,7 +1596,7 @@ function applyMode(){
 
   $("tableOnly").style.display = IS_FILE ? "none" : "";
   $("fileOnly").style.display = IS_FILE ? "" : "none";
-  $("browseSec").style.display = IS_FILE ? "" : "none";
+  $("browseSec").style.display = "";
   $("newTaskTitle").textContent = IS_FILE ? "新建文件收集任务" : "新建收集任务";
   $("fAutoText").textContent = IS_FILE ? "收齐后自动归集" : "收齐后自动汇总";
 }

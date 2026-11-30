@@ -59,8 +59,9 @@ npm run collector
 
 - `GET http://127.0.0.1:6920/api/meta` 返回 200。
 - `GET http://127.0.0.1:6920/api/tasks` 返回示例任务。
-- `GET http://127.0.0.1:6910/api/state` 返回示例收集器任务。
-- 工作台任务详情能看到 3 个学院、2 份文件。
+- `GET http://127.0.0.1:6910/api/state` 返回示例收集器任务；`tasks[0]` 的 `total` 应为 3，未收学院也出现。
+- 工作台任务详情能看到 3 个学院、2 份文件；任务文件区有分页控件。
+- 新建一个例程，在详情里设「周期口径=按周」和「第 1 周周一」，登记一个文件后点「运行并归档本次」，应生成 `长期任务/<例程名>/26.11.30-12.4（第14周）` 这样的周期子文件夹（日期按实际运行日算）。
 
 ## 4. 换真实数据时
 
@@ -70,6 +71,7 @@ npm run collector
 - `workbench/config/files.json`：任务根目录、归档目录、QQ 下载、图片目录。
 - `workbench/config/college-matrix.json`：默认参与学院。
 - `workbench/config/fs-browser.json`：文件浏览快捷入口。
+- `workbench/config/routine-rules.json`：例程默认根目录、校历第 1 周周一；换学期只改 `semesterStart`。
 - `config/settings.json`：本机设置；不要把真实 Token 写进仓库。
 - `collector/config.json`：收集器目录、默认学院、通知用户。
 

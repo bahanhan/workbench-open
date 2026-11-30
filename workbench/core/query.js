@@ -163,7 +163,7 @@ function searchTerms(q = {}) {
     if (Array.isArray(v)) { v.forEach(push); return }
     const s = String(v === undefined || v === null ? '' : v).trim()
     if (!s) return
-    // 允许 qs=["26","电气"] 这种 JSON 数组写法（curl / 脚本里方便）
+    // 允许 qs=["26","示例D"] 这种 JSON 数组写法（curl / 脚本里方便）
     if (s.startsWith('[')) {
       try { const j = JSON.parse(s); if (Array.isArray(j)) { j.forEach(push); return } } catch { /* 不是 JSON 就当普通词 */ }
     }
@@ -564,7 +564,7 @@ function countEntities(db, entityType, opts = {}) {
 
 /**
  * 某个字段「现在真的有哪几个值、各多少人」—— 新建总览卡时用来做值下拉，
- * 不用用户自己猜值怎么拼写（学院写「电气」还是「示例D学院」）。
+ * 不用用户自己猜值怎么拼写（学院写「示例D」还是「示例D学院」）。
  */
 function fieldValues(db, entityType, code, limit = 200) {
   const et = String(entityType || 'student')
@@ -693,4 +693,3 @@ module.exports = {
   fieldConflictRows, conflictSignature, dupSignatureOf, valueSets, ignoredSignatures, dictItems,
   countEntities, fieldValues, listStatCards
 }
-

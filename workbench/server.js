@@ -58,6 +58,7 @@ const calibrate = require('./core/calibrate')
 const entityOps = require('./core/entity-ops')
 const review = require('./core/review')
 const routineSchedule = require('./core/routine-schedule')
+const routinePeriod = require('./core/routine-period')
 
 const ROOT = path.resolve(__dirname, '..')
 const app = JSON.parse(fs.readFileSync(path.join(__dirname, 'config', 'app.json'), 'utf8'))
@@ -131,8 +132,24 @@ function jparse(s, fallback) { try { return JSON.parse(s || '') } catch { return
 function sanitizeRoutineName(s) {
   return String(s || '').replace(/[\\/:*?"<>|\r\n]/g, '_').trim().slice(0, 80) || '例程任务'
 }
+function routineRules() {
+  try { return JSON.parse(fs.readFileSync(path.join(__dirname, 'config', 'routine-rules.json'), 'utf8')) || {} }
+  catch { return {} }
+}
 function routineDefaultRoot(title) {
-  return `QQ_files/研究生处/${sanitizeRoutineName(title)}`
+  const root = String(routineRules().routineRoot || folders.filesConfig(app).routineRoot || 'QQ_files/研究生处/长期任务')
+    .replace(/\\/g, '/').replace(/\/+$/, '')
+  return `${root}/${sanitizeRoutineName(title)}`
+}
+function routineSemesterStart(row) {
+  const params = routinePeriod.paramsOf(row)
+  return String(params.semester_start || routineRules().semesterStart || '').trim()
+}
+function routinePeriodKind(schedule, routine) {
+  return routinePeriod.periodKind(schedule, routine && routine.routine_kind)
+}
+function routinePeriodLabel(schedule, routine, runDate) {
+  return routinePeriod.labelFor(routinePeriodKind(schedule, routine), runDate, routineSemesterStart(schedule))
 }
 function routineTimeDefaults(kind = 'daily') {
   const k = String(kind || 'daily').trim().toLowerCase()
@@ -148,8 +165,11 @@ function routinePublic(row) {
   if (!row) return null
   const t = routineSchedule
   const freq = t.normalizeFreq(row.freq)
+  const params = routinePeriod.paramsOf(row)
   return {
     ...row,
+    params,
+    semester_start: String(params.semester_start || routineRules().semesterStart || ''),
     freq,
     freq_label: ({ daily: '按天', weekly: '按周', monthly: '按月', manual: '手动（不自动运行）' })[freq] || freq,
     month_day: t.normalizeMonthDay(row.month_day),
@@ -213,17 +233,23 @@ function routineSubtaskRef(scheduleId, runDate) {
 function routineStatsDate(schedule, runDate) {
   return routineSchedule.addDays(runDate, Number(schedule.data_offset_days || 0))
 }
-function routineChildFolder(schedule, runDate) {
+function routineChildFolder(schedule, runDate, routine) {
   const root = String(schedule.output_root || '').replace(/\/+$/, '')
-  return root ? `${root}/${runDate}` : runDate
+  const label = routinePeriod.folderName(
+    routinePeriodKind(schedule, routine),
+    runDate,
+    routineSemesterStart(schedule)
+  )
+  return root ? `${root}/${label}` : label
 }
-function routineTitle(task, runDate, statsDate) {
+function routineTitle(task, runDate, statsDate, periodLabel) {
   const base = String(task.title || '例程任务')
+  const suffix = periodLabel || runDate
   return statsDate && statsDate !== runDate
-    ? `${base} ${runDate}（统计 ${statsDate}）`
-    : `${base} ${runDate}`
+    ? `${base} ${suffix}（统计 ${statsDate}）`
+    : `${base} ${suffix}`
 }
-function routineToolParams(schedule, runDate) {
+function routineToolParams(schedule, runDate, routine) {
   const statsDate = routineStatsDate(schedule, runDate)
   const extra = jparse(schedule.params_json, {}) || {}
   if (schedule.tool_id === 'group-stats' || !schedule.tool_id) {
@@ -231,10 +257,10 @@ function routineToolParams(schedule, runDate) {
       ...extra,
       profile: schedule.profile_code || extra.profile || 'dorm-return',
       stats_date: statsDate,
-      output_dir: routineChildFolder(schedule, runDate)
+      output_dir: routineChildFolder(schedule, runDate, routine)
     }
   }
-  return { ...extra, output_dir: extra.output_dir || routineChildFolder(schedule, runDate) }
+  return { ...extra, output_dir: extra.output_dir || routineChildFolder(schedule, runDate, routine) }
 }
 
 
@@ -350,6 +376,7 @@ function selfCheck() {
     // 新增配置文件可解析
     for (const f of ['files.json', 'phase-catalog.json', 'due-rules.json', 'file-rules.json',
       'task-kinds.json', 'calendar.json', 'fs-browser.json', 'import-rules.json',
+      'routine-rules.json',
       'field_defs.seed.json']) {
       try { JSON.parse(fs.readFileSync(path.join(__dirname, 'config', f), 'utf8')) }
       catch (e) { issues.push(`配置解析失败 ${f}: ${e.message}`) }
@@ -477,12 +504,23 @@ function taskDetail(db, id) {
     events: events.listEvents(db, { target_id: id, limit: 50 }),
     chain: chain.chainOf(db, id),
     close_check: sm.checkClose(db, id),
-    routine: routinePublic(routineScheduleRow(db, id)),
+    routine: (() => {
+      const s = routinePublic(routineScheduleRow(db, id))
+      if (!s) return null
+      const r = dbx.get(db, 'tasks', id)
+      const today = routineSchedule.localDate(new Date())
+      return {
+        ...s,
+        period_kind: routinePeriodKind(s, r),
+        period_today: routinePeriodLabel(s, r, today),
+        week_no_today: routinePeriod.weekNo(today, routineSemesterStart(s))
+      }
+    })(),
     routine_runs: dbx.all(db, 'SELECT * FROM routine_runs WHERE routine_task_id=? ORDER BY run_date DESC, slot DESC LIMIT 30', id)
       .map(x => {
         const child = x.task_id ? dbx.get(db, 'tasks', x.task_id) : null
         const refs = x.task_id ? dbx.all(db,
-          'SELECT id,original_name,file_path,file_sha256,size_bytes,version_tag,registered_at FROM file_refs WHERE task_id=? ORDER BY registered_at DESC', x.task_id) : []
+          'SELECT * FROM file_refs WHERE task_id=? ORDER BY registered_at DESC', x.task_id) : []
         return {
           ...x,
           started_display: routineSchedule.displayLocal(x.started_at),
@@ -491,7 +529,22 @@ function taskDetail(db, id) {
           task_status: child ? child.status : '',
           output_files: refs
         }
-      })
+      }),
+    routine_run_refs: (() => {
+      const runs = dbx.all(db, 'SELECT id,task_id,run_date,period_label,slot FROM routine_runs WHERE routine_task_id=?', id)
+      const out = []
+      for (const r of runs) {
+        const child = dbx.get(db, 'tasks', r.task_id)
+        if (!child) continue
+        const refs = dbx.all(db, 'SELECT * FROM file_refs WHERE task_id=? ORDER BY registered_at DESC', child.id)
+        for (const f of refs) {
+          if (out.some(x => x.id === f.id)) continue
+          out.push({ ...f, routine_run_id: r.id, routine_run_date: r.run_date,
+            routine_period_label: r.period_label || '', routine_run_task: child.id })
+        }
+      }
+      return out
+    })()
   }
 }
 
@@ -841,7 +894,7 @@ function createTask(db, b, apply, actor) {
     due_parse: { label: due.label, resolved: due.resolved }
   }
 
-  // 有「汇总」或「通知」环节、又没指定学院时，默认带出 6 院（机械/汽车/电气/光电/计算机/化材）
+  // 有「汇总」或「通知」环节、又没指定学院时，默认带出 6 院（示例A/示例B/示例C/示例D/示例E/示例F）
   // M5e：通知环节也要学院（要记「通知到没通知」），所以两种环节都触发
   if (!collegePlan.length && !b.skip_default_colleges && (prof.hasE || prof.hasP || prof.hasNotify)) {
     plan.colleges = defaultCollegeRows(app, id, at, 1, cst)
@@ -1016,6 +1069,23 @@ function ensureFolderOnFirstFile(app, db, taskId, sandboxRoot, actor) {
   try {
     const task = dbx.get(db, 'tasks', taskId)
     if (!task || task.folder_mode === 'none') return null
+    // 例程父任务：主文件夹 = routine_schedules.output_root（长期任务文件夹），
+    // 登记文件时只绑定/建这个根目录；具体文件在每次运行时再进入「日期+周次」子文件夹。
+    if (Number(task.is_routine) === 1) {
+      const schedule = routineScheduleRow(db, taskId)
+      const root = routineOutputRoot(schedule, task)
+      if (root && root !== task.folder_path) bindRoutineParentFolder(db, task, root, actor)
+      const abs = folders.roots(app, { sandboxRoot }).abs(root)
+      let created = false
+      if (!fs.existsSync(abs)) { fs.mkdirSync(abs, { recursive: true }); created = true }
+      const rowR = dbx.one(db, 'SELECT * FROM task_folders WHERE task_id=? AND role=? ORDER BY created_at LIMIT 1',
+        taskId, 'routine')
+      if (rowR) dbx.update(db, 'task_folders', rowR.id, {
+        folder_path: root, source: 'routine', exists_on_disk: 1,
+        note: created ? '例程登记文件时创建长期任务文件夹' : '例程长期任务文件夹已存在'
+      })
+      return { created, folder_path: root, role: 'routine', source: 'routine' }
+    }
     const row = dbx.one(db, 'SELECT * FROM task_folders WHERE task_id=? AND role=? ORDER BY created_at LIMIT 1',
       taskId, task.is_routine ? 'routine' : 'main')
     const hasFolder = dbx.one(db, 'SELECT count(*) c FROM file_refs WHERE task_id=?', taskId).c
@@ -1073,7 +1143,7 @@ function ensureFolderOnFirstFile(app, db, taskId, sandboxRoot, actor) {
 /** 确保「例程 + 运行日期」只有一条子任务；已存在直接返回。 */
 function ensureRoutineChild(db, schedule, routine, runDate) {
   const ref = routineSubtaskRef(schedule.id, runDate)
-  const folder = routineChildFolder(schedule, runDate)
+  const folder = routineChildFolder(schedule, runDate, routine)
   const old = dbx.one(db, 'SELECT * FROM tasks WHERE parent_id=? AND source_ref=?', routine.id, ref)
   if (old) {
     // 用户先建例程、后改主文件夹时，只要当天子任务还没有任何文件，就把目录规划同步到新路径
@@ -1090,8 +1160,9 @@ function ensureRoutineChild(db, schedule, routine, runDate) {
   const phases = dbx.all(db, 'SELECT code,name,sort_order FROM task_phases WHERE task_id=? ORDER BY sort_order', routine.id)
   const selected = dbx.all(db, 'SELECT college FROM task_colleges WHERE task_id=? AND selected=1 ORDER BY rowid', routine.id)
   const statsDate = routineStatsDate(schedule, runDate)
+  const periodLabel = routinePeriodLabel(schedule, routine, runDate)
   const r = createTask(db, {
-    title: routineTitle(routine, runDate, statsDate),
+    title: routineTitle(routine, runDate, statsDate, periodLabel),
     task_kind: 'flow', task_type: 'flow',
     source: 'auto', source_ref: ref, parent_id: routine.id, schedule_id: schedule.id,
     phase_codes: phases.map(p => p.code),
@@ -1105,8 +1176,8 @@ function ensureRoutineChild(db, schedule, routine, runDate) {
   return { created: true, task: r.task, counts: r.counts }
 }
 
-function routineToolParamsFor(schedule, runDate, extra) {
-  const p = routineToolParams(schedule, runDate)
+function routineToolParamsFor(schedule, runDate, extra, routine) {
+  const p = routineToolParams(schedule, runDate, routine)
   return { ...p, ...(extra || {}) }
 }
 
@@ -1139,6 +1210,79 @@ function routineRunRecord(db, schedule, runDate, slot, catchup) {
  * 跑一个「例程 + 日期 + 时刻」。
  * 先落 routine_runs 唯一键，避免两个 tick / 重启重复执行；再建子任务、跑工具。
  */
+function routineOutputRoot(schedule, routine) {
+  const root = String((schedule && schedule.output_root) || '').replace(/\/+$/, '')
+  return root || routineDefaultRoot(routine && routine.title)
+}
+/** 例程主文件夹就是长期任务文件夹：父任务第一次登记文件/运行时绑定，不再另建归档目录 */
+function bindRoutineParentFolder(db, routine, root, actor) {
+  if (!routine) return
+  const folder = String(root || '').replace(/\/+$/, '')
+  if (!folder) return
+  const changed = String(routine.folder_path || '') !== folder
+  if (changed) {
+    dbx.update(db, 'tasks', routine.id, { folder_path: folder, folder_source: 'routine', updated_at: dbx.now() })
+    routine.folder_path = folder
+  }
+  const tf = dbx.one(db, 'SELECT * FROM task_folders WHERE task_id=? AND role=? ORDER BY created_at LIMIT 1', routine.id, 'routine')
+  const abs = folders.roots(app).abs(folder)
+  if (tf) {
+    if (tf.folder_path !== folder) dbx.update(db, 'task_folders', tf.id, { folder_path: folder, source: 'routine',
+      exists_on_disk: fs.existsSync(abs) ? 1 : 0 })
+  } else {
+    dbx.insert(db, 'task_folders', {
+      id: dbx.newId('tf'), task_id: routine.id, role: 'routine', college: '',
+      folder_path: folder, source: 'routine', exists_on_disk: fs.existsSync(abs) ? 1 : 0,
+      created_by: actor || 'system', created_at: dbx.now(), note: '例程长期任务文件夹（周期子文件夹由运行自动创建）'
+    })
+  }
+  if (changed) {
+    events.logEvent(db, { actor: actor || 'system', action: 'bind-folder', target_table: 'task_folders',
+      target_id: routine.id, new_value: `${folder}（例程长期任务文件夹）` })
+  }
+}
+
+/**
+ * 运行前登记的例程文件：运行一次就把它们收进「日期范围+周次」周期子文件夹。
+ * 任务文件夹内的文件移动；外部登记（如 QQ 下载、扫描稿）复制，原件不动。
+ */
+function archiveRoutineInputs(db, schedule, routine, runDate, runId, actor) {
+  const root = routineOutputRoot(schedule, routine)
+  bindRoutineParentFolder(db, routine, root, actor)
+  const refs = dbx.all(db,
+    "SELECT * FROM file_refs WHERE task_id=? AND selected_for_archive=1 AND duplicate_of='' AND folder_role<>'receipt' AND folder_role<>'routine_run' AND source NOT IN ('tool','collector') ORDER BY registered_at",
+    routine.id)
+  if (!refs.length) return { count: 0, folder: routineChildFolder(schedule, runDate, routine), files: [] }
+  const plan = folders.planArchive(app, routine, refs, {
+    archive_dir: routineChildFolder(schedule, runDate, routine),
+    chain_length: 1, include_outside: true
+  })
+  if (!plan.files.length) return { count: 0, folder: plan.archive_path, files: [] }
+  const r = folders.applyArchive(app, routine, plan, { dry_run: false, actor: actor || 'system' })
+  const ok = (r.copied_list || []).filter(x => x.dest && !['missing_source', 'source_error', 'copy_hash_mismatch', 'error'].includes(x.result))
+  dbx.tx(db, () => {
+    for (const f of ok) {
+      const srcAbs = folders.fromRel(app, f.file_path)
+      const destRel = String(f.dest || '').replace(/\\/g, '/')
+      const destAbs = folders.roots(app).abs(destRel)
+      let size = Number(f.size_bytes || 0)
+      let mtime = ''
+      try { const st = fs.statSync(destAbs); size = st.size; mtime = st.mtime.toISOString() } catch { /* ignore */ }
+      dbx.update(db, 'file_refs', f.id, {
+        file_path: destRel, original_name: f.original_name || path.basename(destAbs),
+        file_sha256: f.file_sha256 || '', size_bytes: size, mtime,
+        source_ref: runId, folder_role: 'routine_run', selected_for_archive: 1,
+        note: `例程运行 ${runDate} 自动归入周期文件夹`,
+        source_path: f.source_path || (path.resolve(srcAbs) !== path.resolve(destAbs) ? folders.toRel(app, srcAbs) : '')
+      })
+    }
+    events.logEvent(db, { actor: actor || 'system', action: 'routine-archive-inputs', target_table: 'routine_runs',
+      target_id: runId, new_value: `${routine.title} ${runDate}：${ok.length} 个登记文件 → ${r.manifest_path || plan.archive_path}` })
+  })
+  return { count: ok.length, folder: r.manifest_path ? path.dirname(r.manifest_path) : plan.archive_path,
+    files: ok.map(x => ({ name: x.original_name, path: x.dest, result: x.result })), manifest: r.manifest_path || '' }
+}
+
 async function executeRoutineSlot(schedule, routine, runDate, slot, opts = {}) {
   const catchup = opts.catchup ? 1 : 0
   const old = routineRunRecord(db, schedule, runDate, slot)
@@ -1153,30 +1297,40 @@ async function executeRoutineSlot(schedule, routine, runDate, slot, opts = {}) {
   dbx.insert(db, 'routine_runs', {
     id: runId, schedule_id: schedule.id, routine_task_id: routine.id, run_date: runDate,
     slot, task_id: '', tool_run_id: '', state: 'pending', output_count: 0, catchup,
+    period_label: routinePeriodLabel(schedule, routine, runDate),
+    folder_path: routineChildFolder(schedule, runDate, routine), input_count: 0,
     error: '', started_at: at, finished_at: ''
   })
   const child = ensureRoutineChild(db, schedule, routine, runDate)
   let result = { ok: true }
   let error = ''
   let toolSkipped = false
+  let inputArchive = { count: 0, folder: '', files: [], manifest: '' }
+  try {
+    inputArchive = archiveRoutineInputs(db, schedule, routine, runDate, runId, 'system')
+  } catch (e) {
+    error = `登记文件归档失败：${e.message || e}`
+  }
   if (schedule.tool_id && already) {
     toolSkipped = true
     result = { ok: true, output_files: [], note: '当天已成功产出，跳过重复出表' }
-  } else if (schedule.tool_id) {
+  } else if (schedule.tool_id && !error) {
     try {
-      result = await runRoutineTool(schedule.tool_id, routineToolParamsFor(schedule, runDate, opts.params), child.task.id)
+      result = await runRoutineTool(schedule.tool_id, routineToolParamsFor(schedule, runDate, opts.params, routine), child.task.id)
       if (!result.ok) error = String(result.reason || '工具执行失败')
     } catch (e) {
       result = { ok: false }
       error = String(e.message || e)
     }
   }
-  const outputCount = Array.isArray(result.output_files) ? result.output_files.length : 0
+  const outputCount = (Array.isArray(result.output_files) ? result.output_files.length : 0) + Number(inputArchive.count || 0)
   const state = error ? 'failed' : 'success'
   dbx.tx(db, () => {
     dbx.update(db, 'routine_runs', runId, {
       task_id: child.task.id, tool_run_id: result.run_id || '', state,
-      output_count: outputCount, error: error.slice(0, 1000), finished_at: dbx.now()
+      output_count: outputCount, input_count: Number(inputArchive.count || 0),
+      folder_path: inputArchive.folder || routineChildFolder(schedule, runDate, routine),
+      error: error.slice(0, 1000), finished_at: dbx.now()
     })
     dbx.update(db, 'routine_schedules', schedule.id, {
       last_run_at: dbx.now(), last_error: error.slice(0, 1000),
@@ -1191,6 +1345,7 @@ async function executeRoutineSlot(schedule, routine, runDate, slot, opts = {}) {
   return {
     skipped: false, run_id: runId, task_id: child.task.id, run_date: runDate, slot,
     catchup: !!catchup, created: child.created, state, output_count: outputCount, error,
+    input_count: Number(inputArchive.count || 0), folder_path: inputArchive.folder || routineChildFolder(schedule, runDate, routine),
     tool_skipped: toolSkipped, tool_run_id: result.run_id || ''
   }
 }

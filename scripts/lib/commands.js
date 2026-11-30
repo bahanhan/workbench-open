@@ -211,7 +211,7 @@ function createCommander(ctx) {
     const pool = matched.length ? matched : hits
 
     if (!pool.length) {
-      return `没找到匹配的联系人（学院「${collegeKey}」/ 老师「${teacherKey}」）。\n可以只写老师姓氏，如「分发 机械 王老师 …」。`
+      return `没找到匹配的联系人（学院「${collegeKey}」/ 老师「${teacherKey}」）。\n可以只写老师姓氏，如「分发 示例A 王老师 …」。`
     }
     if (pool.length > 1) {
       const names = pool.map((c) => `${c.college} ${c.name}`).join('\n  ')
@@ -399,4 +399,3 @@ function createCommander(ctx) {
 }
 
 module.exports = { createCommander }
-

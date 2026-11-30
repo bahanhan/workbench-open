@@ -34,7 +34,7 @@ const DEFAULT_CONFIG = {
   // 新建任务时默认勾选的学院。
   //
   // ⚠️ **这个数组的顺序 = 汇总时的默认合并顺序**（谁在前，汇总表里谁的数据排在前）。
-  //    用户要求默认顺序为：机械 → 汽车 → 电气 → 光电 → 计信 → 化工。
+  //    用户要求默认顺序为：示例A → 示例B → 示例C → 示例D → 示例E → 示例F → 示例I。
   //    建任务后仍可在界面上逐个调整顺序（见 task.colleges）。
   defaultColleges: [
     '示例A学院',
@@ -1462,4 +1462,3 @@ class Store {
 }
 
 module.exports = { Store, DEFAULT_CONFIG, readJson, writeJsonAtomic }
-

@@ -644,6 +644,9 @@ const DDL = [
     tool_run_id TEXT NOT NULL DEFAULT '',
     state TEXT NOT NULL DEFAULT 'pending',
     output_count INTEGER NOT NULL DEFAULT 0,
+    input_count INTEGER NOT NULL DEFAULT 0,
+    period_label TEXT NOT NULL DEFAULT '',
+    folder_path TEXT NOT NULL DEFAULT '',
     catchup INTEGER NOT NULL DEFAULT 0,
     error TEXT NOT NULL DEFAULT '',
     started_at TEXT NOT NULL,
@@ -712,6 +715,12 @@ const COLUMN_MIGRATIONS = {
   // 例程频次：daily/weekly/monthly/manual；monthly 用 month_day 指定每月几号
   routine_schedules: {
     month_day: 'INTEGER NOT NULL DEFAULT 1'
+  },
+  // 例程每次运行：周期文件夹、运行前登记并归档的文件数
+  routine_runs: {
+    input_count: 'INTEGER NOT NULL DEFAULT 0',
+    period_label: "TEXT NOT NULL DEFAULT ''",
+    folder_path: "TEXT NOT NULL DEFAULT ''"
   },
   // 2026-11-25：经费报账登记。file_refs 现在既可登记文件，也可登记文件夹/压缩包。
   //   file_kind: file / dir / zip / rar；folder_role=receipt 表示票据材料。

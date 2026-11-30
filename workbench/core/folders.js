@@ -813,12 +813,15 @@ function pruneEmptyDirs(root) {
 function planArchive(app, task, refs, opts = {}) {
   const r = roots(app, opts)
   const name = folderName(app, task, opts)
-  const dir = path.join(r.archive, name)
+  const dir = opts.archive_dir
+    ? (path.isAbsolute(opts.archive_dir) ? opts.archive_dir : r.abs(opts.archive_dir))
+    : path.join(r.archive, name)
   const active = taskAbs(app, task, opts)
   const selectedAll = refs.filter(x => Number(x.selected_for_archive) === 1 && x.version_tag !== 'superseded')
   const inside = selectedAll.filter(x => !!under(active, fromRel(app, x.file_path)))
   const outside = selectedAll.filter(x => !under(active, fromRel(app, x.file_path)))
-  const d = dedup(inside, [])
+  const selectedFiles = opts.include_outside ? selectedAll : inside
+  const d = dedup(selectedFiles, [])
   // 经费报账票据全部在任务文件夹的 票据/ 下；归档时保留这个子层，避免散落到归档根。
   const files = d.unique.map(x => ({
     ...x,
@@ -836,7 +839,7 @@ function planArchive(app, task, refs, opts = {}) {
   return {
     archive_path: toRel(app, dir), abs_path: dir, name, files,
     duplicates: d.duplicates,
-    ignored_outside: outside.map(x => ({ original_name: x.original_name, file_path: x.file_path })),
+    ignored_outside: opts.include_outside ? [] : outside.map(x => ({ original_name: x.original_name, file_path: x.file_path })),
     task_folder: toRel(app, active),
     exists: fs.existsSync(dir),
     chain_length: opts.chain_length || 0

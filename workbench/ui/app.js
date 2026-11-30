@@ -15,7 +15,7 @@ const S = {
   queue: [], queueCount: 0, queueIndex: 0, queueEditing: false,
   // M2 / M2b 工具台：工作台只存注册表与全局运行记录，工具表单状态归独立页
   tools: [], toolRuns: [], toolRunLimit: 5,
-  archiveLimit: 10, ignoreLimit: 10,
+  archiveLimit: 10, ignoreLimit: 10, fileLimit: 10, filePage: 1, archivePage: 1,
   // M3 主数据：只存查询结果，字段列与筛选项全部来自 /api/meta 与 /api/views
   d: {
     overview: null, cards: [], views: [], viewResult: null, entities: null, entityType: 'student',
@@ -411,6 +411,7 @@ async function loadConflicts() {
 async function openTask(id) {
   S.current = id
   S.tab = 'tasks'
+  S.filePage = 1; S.archivePage = 1
   S.closePreview = null; S.archivePreview = null
   S.closeMode = 'final'; S.closeTarget = ''
   S.syncPreview = null
@@ -570,7 +571,8 @@ function routineResultCard(runs) {
     <div class="kv">
       <div><span>运行日 / 时刻</span>${esc(r.run_date || '—')}${r.slot ? ' · ' + esc(r.slot) : ''}${r.catchup ? ' · 补跑' : ''}</div>
       <div><span>运行记录</span>已自动保存（后台），不需要单独处理</div>
-      <div><span>结果</span>${stateLabel} · 产出 ${files.length} 个文件</div>
+      <div><span>结果</span>${stateLabel} · 归档登记文件 ${Number(r.input_count || 0)} 个 · 工具产出 ${files.length} 个文件</div>
+      <div><span>周期文件夹</span><span class="mono small">${esc(r.folder_path || r.period_label || '—')}</span></div>
       <div><span>完成时间</span>${esc(r.finished_display || r.started_display || '—')}</div>
     </div>
     ${r.error ? `<div class="blockers">${esc(r.error)}</div>` : ''}
@@ -578,7 +580,7 @@ function routineResultCard(runs) {
       ${files.map(f => `<tr><td>${esc(f.original_name)}</td><td class="mono small">${esc(f.file_path)}</td>
         <td class="row-actions"><button class="btn sm" data-act="open-file" data-path="${esc(f.file_path)}">打开</button>
         <button class="btn sm" data-act="open-file" data-path="${esc(f.file_path)}" data-reveal="1">文件夹</button></td></tr>`).join('')}
-    </tbody></table>` : '<div class="hint">本次没有登记结果文件；如果工具还在运行，稍后刷新再看。</div>'}
+    </tbody></table>` : `<div class="hint">${Number(r.input_count || 0) ? `本次 ${Number(r.input_count)} 个登记文件已收进周期文件夹，可在上面的「任务文件与运行归档」查看。` : '本次没有登记结果文件；如果工具还在运行，稍后刷新再看。'}</div>`}
   </div>`
 }
 
@@ -586,7 +588,7 @@ function routineCards(d) {
   const s = d.routine
   if (!s) {
     return `<div class="card routine-card"><h2>例程运行规则 <span class="st need">未配置</span></h2>
-      <div class="hint">例程不设截止、不归档；按天/按周/按月到点自动运行，手动例程只记录、不自动跑。</div>
+      <div class="hint">例程不设截止；按天/按周/按月到点自动运行，手动例程只记录、不自动跑。每次运行会把任务里登记的文件收进长期任务文件夹下的周期子文件夹。</div>
       <button class="btn sm primary" data-act="routine-edit">配置运行规则</button></div>`
   }
   const tool = (S.tools || []).find(x => x.id === s.tool_id)
@@ -610,6 +612,8 @@ function routineCards(d) {
       <div><span>下次运行</span>${esc(s.next_run_display || '—')}</div>`}
       <div><span>上次运行</span>${esc(s.last_run_display || '—')}</div>
       <div><span>主文件夹</span><span class="mono small">${esc(s.output_root || '未配置')}</span></div>
+      <div><span>本次周期</span><span class="mono small">${esc(s.period_today || '—')}</span></div>
+      <div><span>校历第 1 周</span><span class="mono small">${esc(s.semester_start || '未设置')}</span></div>
     </div>
     <div class="row-actions">
       <button class="btn sm" data-act="routine-edit">改规则</button>
@@ -779,7 +783,7 @@ function detailHtml(d) {
     <div class="row-actions">
       <button class="btn sm" data-act="edit-task">编辑</button>
       ${isRoutineTask(d)
-        ? '<span class="hint">例程本身不结项、不归档；每次运行只记录结果，不单独生成任务。</span>'
+        ? '<span class="hint">例程本身不结项；每次运行会自动把登记文件收进周期文件夹，并记录工具产出。</span>'
         : '<button class="btn sm primary" data-act="close-task">检查并结项</button>'}
       <button class="btn sm" data-act="backup" title="把整个 workbench.db 复制一份到 workbench/data/backups/，只留最近 30 份；出错时可用它恢复">备份数据库（整库复制）</button>
       <button class="btn sm danger" data-act="delete-task">删除</button>
@@ -818,7 +822,7 @@ function detailHtml(d) {
 
   ${chainCard(d)}
   ${isRoutineTask(d) ? '' : expenseCard(d)}
-  ${isRoutineTask(d) ? '' : filesCard(d)}
+  ${filesCard(d)}
 
   <div class="card"><h2>最近事件 <span class="badge gray">${d.events.length}</span></h2>
     ${d.events.length ? `<table class="grid"><thead><tr><th>时间</th><th>操作者</th><th>动作</th><th>对象</th></tr></thead><tbody>
@@ -878,7 +882,7 @@ function deliveryCard(d) {
 }
 
 function collegesCard(d) {
-  // 按默认 6 院的顺序排（机械→汽车→电气→光电→计算机→化材），其余的排后面
+  // 按默认 6 院的顺序排（示例A→示例B→示例C→示例D→示例E→示例F），其余的排后面
   const defs = S.collegeDefaults || []
   const rank = n => { const i = defs.indexOf(n); return i < 0 ? 999 : i }
   const byRank = (a, b) => rank(a.college) - rank(b.college) || String(a.college).localeCompare(String(b.college), 'zh')
@@ -1001,15 +1005,27 @@ function chainCard(d) {
 }
 
 function filesCard(d) {
-  const refs = d.file_refs || []
+  const ownRefs = d.file_refs || []
+  const ownKeys = new Set(ownRefs.flatMap(x => [
+    String(x.file_sha256 || '').toLowerCase(),
+    String(x.file_path || '').replace(/\\/g, '/').toLowerCase()
+  ].filter(Boolean)))
+  const runRefs = (d.routine_run_refs || []).filter(x => {
+    if (ownRefs.some(y => y.id === x.id)) return false
+    const sha = String(x.file_sha256 || '').toLowerCase()
+    const p = String(x.file_path || '').replace(/\\/g, '/').toLowerCase()
+    return !(sha && ownKeys.has(sha)) && !(p && ownKeys.has(p))
+  })
+  const refs = [...ownRefs, ...runRefs]
   const receiptRefs = refs.filter(f => f.folder_role === 'receipt')
   const duplicateRefs = refs.filter(f => f.duplicate_of && f.folder_role !== 'receipt')
   const fileRefs = refs.filter(f => f.folder_role !== 'receipt' && !f.duplicate_of)
   const folders = d.folders || []
   const ap = S.archivePreview
-  const routineBlocked = isRoutineTask(d) || d.archive_policy === 'none'
+  const routineMode = isRoutineTask(d)
   const archived = d.archive_path || d.archived_at
   const taskFolderPath = (folders.find(f => f.exists_on_disk) || {}).folder_path
+    || (d.routine && d.routine.output_root)
     || (archived && d.archive_path)
     || (d.folder_path && !folders.length ? d.folder_path : '')
     || ''
@@ -1018,8 +1034,25 @@ function filesCard(d) {
   const inTaskFolder = f => !!taskRoot && (normPath(f.file_path) === taskRoot || normPath(f.file_path).startsWith(taskRoot + '/'))
   const outsideRefs = fileRefs.filter(f => !inTaskFolder(f))
   const insideRefs = fileRefs.filter(f => inTaskFolder(f))
-  return `<div class="card"><h2>文件与最终归档 <span class="badge gray">${fileRefs.length} 条登记${insideRefs.length !== fileRefs.length ? ` · ${insideRefs.length} 个在任务文件夹` : ''}${duplicateRefs.length ? ` · ${duplicateRefs.length} 条同内容副本` : ''}</span></h2>
-    <div class="hint">去重按 sha256。<b>登记只记引用；只有点「收进任务」才复制，原件不移动</b>。任务文件夹统一建在 <span class="mono">研究生处</span>；收进的文件直接放任务文件夹根目录，不再单列 <span class="mono">00_原稿</span>（票据仍放 <span class="mono">票据/</span>）。复制并校验 SHA-256、大小后，QQ下载 / 学院目录 / 本地图片里的原件继续保留，任务过程中随时能打开；<b>最终归档时先检查各副本，把任务主档和现存副本统一到最新修改的一版，再把多余副本移入 <span class="mono">研究生处/_待清理/</span></b>，不直接删除。需要留旧版请自己「另存为」，本流程不做版本回滚。</div>
+  const pageSize = Math.max(1, Number(S.fileLimit || 10))
+  const totalPages = Math.max(1, Math.ceil(fileRefs.length / pageSize))
+  const page = Math.min(Math.max(1, Number(S.filePage || 1)), totalPages)
+  const shownRefs = fileRefs.slice((page - 1) * pageSize, page * pageSize)
+  const pager = fileRefs.length > pageSize ? `<div class="row-actions">
+      <button class="btn sm" data-act="file-page" data-page="${page - 1}" ${page <= 1 ? 'disabled' : ''}>上一页</button>
+      <span class="hint">第 ${page} / ${totalPages} 页 · 每页 ${pageSize} 条</span>
+      <button class="btn sm" data-act="file-page" data-page="${page + 1}" ${page >= totalPages ? 'disabled' : ''}>下一页</button>
+      <select class="mini" data-change="file-limit">
+        <option value="5" ${pageSize === 5 ? 'selected' : ''}>每页 5</option>
+        <option value="10" ${pageSize === 10 ? 'selected' : ''}>每页 10</option>
+        <option value="20" ${pageSize === 20 ? 'selected' : ''}>每页 20</option>
+      </select>
+    </div>` : ''
+  const title = routineMode ? '任务文件与运行归档' : '文件与最终归档'
+  return `<div class="card"><h2>${title} <span class="badge gray">${fileRefs.length} 条登记${routineMode && runRefs.length ? ` · 含 ${runRefs.length} 个工具产出` : ''}${insideRefs.length !== fileRefs.length ? ` · ${insideRefs.length} 个在任务文件夹` : ''}${duplicateRefs.length ? ` · ${duplicateRefs.length} 条同内容副本` : ''}</span></h2>
+    <div class="hint">${routineMode
+      ? '例程不做「最终归档」，而是<b>运行即归档</b>：运行前把扫描稿、Excel、Word、PDF 等登记到任务里；点「运行并归档本次」后，它们会进入长期任务文件夹下按周期命名的子文件夹（按周＝日期范围+校历周次）。工具跑出来的文件也会自动列在这里，不需要再单独建归档。'
+      : '去重按 sha256。<b>登记只记引用；只有点「收进任务」才复制，原件不移动</b>。任务文件夹统一建在 <span class="mono">研究生处</span>；收进的文件直接放任务文件夹根目录，不再单列 <span class="mono">00_原稿</span>（票据仍放 <span class="mono">票据/</span>）。复制并校验 SHA-256、大小后，QQ下载 / 学院目录 / 本地图片里的原件继续保留，任务过程中随时能打开；<b>最终归档时先检查各副本，把任务主档和现存副本统一到最新修改的一版，再把多余副本移入 <span class="mono">研究生处/_待清理/</span></b>，不直接删除。需要留旧版请自己「另存为」，本流程不做版本回滚。'}</div>
     ${folders.length ? `<div class="hint">已绑定文件夹：${folders.map(f => `<span class="mono small">${esc(f.folder_path)}</span>${f.exists_on_disk ? ' ✓' : '（未创建）'}`).join('　')}</div>` : ''}
     <div class="row-actions">
       <button class="btn sm" data-act="scan-files">扫描学院 / 研究生处 / QQ下载 / 本地图片</button>
@@ -1032,23 +1065,30 @@ function filesCard(d) {
       ${taskFolderPath ? `<button class="btn sm" data-act="open-file" data-path="${esc(taskFolderPath)}" data-reveal="0">打开任务文件夹</button>` : ''}
       <button class="btn sm" data-act="intake-clean">清空待清理</button>
       ${fileRefs.some(f => f.memo_file_id) ? '<button class="btn sm" data-act="sync-memo">同步备忘副本</button>' : ''}
-      ${!routineBlocked ? `<button class="btn sm primary" data-act="archive-preview">${archived ? '重新归档预览' : '最终归档预览'}</button>` : '<span class="badge warn">例程任务不归档</span>'}
+      ${routineMode
+        ? `<button class="btn sm primary" data-act="routine-run">运行并归档本次</button>
+           ${d.routine && d.routine.period_today ? `<span class="badge gray">本次周期 ${esc(d.routine.period_today)}</span>` : ''}`
+        : `<button class="btn sm primary" data-act="archive-preview">${archived ? '重新归档预览' : '最终归档预览'}</button>`}
     </div>
-    ${outsideRefs.length ? `<div class="hint">有 ${outsideRefs.length} 条登记不在当前任务文件夹（例如早期留在 <span class="mono">宣传发布/</span> 的同名稿），归档时不参与、不移动。</div>` : ''}
+    ${routineMode ? `<div class="hint">${d.routine
+      ? `当前周期：<span class="mono">${esc(d.routine.period_today || '—')}</span>；主文件夹：<span class="mono">${esc(d.routine.output_root || '未配置')}</span>；校历第 1 周起点：<span class="mono">${esc(d.routine.semester_start || '未设置')}</span>。`
+      : '还没有配置运行规则；先点右上「配置运行规则」设置频次、主文件夹和学期第 1 周起点。'}</div>` : ''}
+    ${!routineMode && outsideRefs.length ? `<div class="hint">有 ${outsideRefs.length} 条登记不在当前任务文件夹（例如早期留在 <span class="mono">宣传发布/</span> 的同名稿），归档时不参与、不移动。</div>` : ''}
     ${fileRefs.length ? `<table class="grid"><thead><tr><th>文件</th><th>来源 / 学院</th><th>版本</th><th>归档</th><th></th></tr></thead><tbody>
-      ${fileRefs.map(f => `<tr>
-        <td>${esc(f.original_name)}${inTaskFolder(f) ? '' : ' <span class="badge gray">任务外，不归档</span>'}${f.memo_file_id ? ' <span class="badge ok">备忘同步</span>' : ''}<div class="mono small">${esc(f.file_sha256.slice(0, 16))}…</div><div class="mono small" title="${esc(f.file_path)}">${esc(f.file_path)}</div>${f.source_path && f.source_path !== f.file_path ? `<div class="mono small" title="${esc(f.source_path)}">原件：${esc(f.source_path)}</div>` : ''}</td>
-        <td>${esc(dictLabel('file_source', f.source))}${f.college ? ' · ' + esc(f.college) : ''}</td>
+      ${shownRefs.map(f => `<tr>
+        <td>${esc(f.original_name)}${(!routineMode && !inTaskFolder(f)) ? ' <span class="badge gray">任务外，不归档</span>' : ''}${routineMode && f.routine_run_id ? ' <span class="badge ok">工具产出</span>' : ''}${f.memo_file_id ? ' <span class="badge ok">备忘同步</span>' : ''}<div class="mono small">${esc(String(f.file_sha256 || '').slice(0, 16))}…</div><div class="mono small" title="${esc(f.file_path)}">${esc(f.file_path)}</div>${f.source_path && f.source_path !== f.file_path ? `<div class="mono small" title="${esc(f.source_path)}">原件：${esc(f.source_path)}</div>` : ''}</td>
+        <td>${esc(dictLabel('file_source', f.source))}${f.college ? ' · ' + esc(f.college) : ''}${f.routine_period_label ? `<div class="muted small">${esc(f.routine_period_label)}</div>` : ''}</td>
         <td><select class="mini" data-change="file-version" data-id="${esc(f.id)}">
           ${(S.meta.dicts.file_version || []).map(o => `<option value="${o.code}" ${o.code === f.version_tag ? 'selected' : ''}>${esc(o.label)}</option>`).join('')}
         </select></td>
-        <td><input type="checkbox" data-change="file-archive" data-id="${esc(f.id)}" ${inTaskFolder(f) && f.selected_for_archive ? 'checked' : ''} ${inTaskFolder(f) ? '' : 'disabled title="不在当前任务文件夹，不参与最终归档"'}></td>
+        <td><input type="checkbox" data-change="file-archive" data-id="${esc(f.id)}" ${(inTaskFolder(f) || routineMode) && f.selected_for_archive ? 'checked' : ''} ${(inTaskFolder(f) || routineMode) ? '' : 'disabled title="不在当前任务文件夹，不参与最终归档"'}></td>
         <td><button class="btn sm danger" data-act="file-del" data-id="${esc(f.id)}">×</button></td>
-      </tr>`).join('')}</tbody></table>`
-      : '<div class="empty">没有文件登记。这类「纯事务型」任务不用登记文件，直接点「最终归档预览」→ 确认归档即可（只记总账）。</div>'}
+      </tr>`).join('')}</tbody></table>
+      ${pager}`
+      : `<div class="empty">${routineMode ? '还没有登记文件。运行前先把扫描稿、Excel、Word、PDF 等登记进来，再点「运行并归档本次」。' : '没有文件登记。这类「纯事务型」任务不用登记文件，直接点「最终归档预览」→ 确认归档即可（只记总账）。'}</div>`}
     ${duplicateRefs.length ? `<div class="hint">另有 ${duplicateRefs.length} 条同内容副本（不同来源路径），不单独展示；收进任务时只复制一份，原件保留，归档时统一校准版本后再清理副本。</div>` : ''}
     ${receiptRefs.length ? `<div class="hint">另有 ${receiptRefs.length} 条经费报账票据，在「经费报账」卡里单独管理。</div>` : ''}
-    ${ap ? `<div class="archive-preview">
+    ${!routineMode && ap ? `<div class="archive-preview">
       <h3>归档确认
         <span class="badge ${ap.warnings && ap.warnings.length ? 'warn' : 'ok'}">${ap.file_count ? ap.file_count + ' 个过程文件' : '无过程文件 · 仅记总账'}</span></h3>
       <div class="hint">过程文件目录：<span class="mono">${esc(ap.archive_path || '（无过程文件，不建目录）')}</span>
@@ -1111,7 +1151,10 @@ function archiveView() {
   const shownArchives = items.filter(hit)
   const ledgerEntries = (lg && lg.entries) || []
   const shownLedger = q ? ledgerEntries.filter(hit) : ledgerEntries
-  const limitedArchives = shownArchives.slice(0, S.archiveLimit)
+  const archivePageSize = Math.max(1, Number(S.archiveLimit || 10))
+  const archivePages = Math.max(1, Math.ceil(shownArchives.length / archivePageSize))
+  const archivePage = Math.min(Math.max(1, Number(S.archivePage || 1)), archivePages)
+  const limitedArchives = shownArchives.slice((archivePage - 1) * archivePageSize, archivePage * archivePageSize)
   return `<div class="card"><h2>最终归档库
       <span><button class="btn sm" data-act="reload-archives">刷新</button>
       <button class="btn sm" data-act="rebuild-ledger">重建任务总账</button></span></h2>
@@ -1144,9 +1187,18 @@ function archiveView() {
             <button class="btn sm" data-act="archive-clue" data-id="${esc(a.task_id)}">读线索</button>
           </div></td></tr>`).join('')}
         </tbody></table>
-        ${shownArchives.length > S.archiveLimit
-          ? `<div class="row-actions"><button class="btn sm" data-act="archive-more">展开全部（${shownArchives.length}）</button></div>`
-          : (S.archiveLimit > 10 && shownArchives.length ? '<div class="row-actions"><button class="btn sm" data-act="archive-more">收起</button></div>' : '')}
+        ${shownArchives.length > archivePageSize
+          ? `<div class="row-actions">
+              <button class="btn sm" data-act="archive-page" data-page="${archivePage - 1}" ${archivePage <= 1 ? 'disabled' : ''}>上一页</button>
+              <span class="hint">第 ${archivePage} / ${archivePages} 页 · 每页 ${archivePageSize} 条</span>
+              <button class="btn sm" data-act="archive-page" data-page="${archivePage + 1}" ${archivePage >= archivePages ? 'disabled' : ''}>下一页</button>
+              <select class="mini" data-change="archive-page-size">
+                <option value="5" ${archivePageSize === 5 ? 'selected' : ''}>每页 5</option>
+                <option value="10" ${archivePageSize === 10 ? 'selected' : ''}>每页 10</option>
+                <option value="20" ${archivePageSize === 20 ? 'selected' : ''}>每页 20</option>
+              </select>
+            </div>`
+          : ''}
         ${q && !shownArchives.length ? '<div class="empty">没有匹配的归档记录；可清空搜索看全部，或到「任务工作台」查看尚未归档的任务。</div>' : ''}`
       : '<div class="empty">还没有归档记录</div>')}
     ${pending.length ? `<div class="hint">已结项但还没归档 ${pending.length} 条：${pending.map(t => esc(t.title)).join('、')}
@@ -1323,7 +1375,7 @@ async function runDrill(entityType, filters, matchState, label) {
 
 /**
  * 总览自建卡片：选对象 → 逐层加条件（字段 → 该字段**现有的值**多选）→ 保存。
- * 一层＝一个 AND 条件，所以「学费=未缴 & 学年=26级 & 学院=电气」这样三层也能直接点出来。
+ * 一层＝一个 AND 条件，所以「学费=未缴 & 学年=26级 & 学院=示例D学院」这样三层也能直接点出来。
  */
 function openCardBuilder() {
   if (!S.cardDraft) S.cardDraft = { label: '', hint: '', entity_type: S.d.entityType || 'student', conds: [{ field: '', values: [] }], fields: {}, vals: {} }
@@ -1368,7 +1420,7 @@ function openCardBuilder() {
       </div>`
     }).join('')
     return `<div class="hint">一层条件＝一个「且」。示例：<span class="mono">学费 = 未缴纳</span> → <span class="mono">学年段 = 26级</span> → <span class="mono">学院 = 示例D学院</span>，三层下来就是那张精确卡。</div>
-      <div class="field"><label>卡片名称（留空自动起名）</label><input id="sc-label" value="${esc(st.label)}" placeholder="例如 26级 · 电气 · 学费未缴"></div>
+      <div class="field"><label>卡片名称（留空自动起名）</label><input id="sc-label" value="${esc(st.label)}" placeholder="例如 26级 · 示例D · 学费未缴"></div>
       <div class="field"><label>统计对象</label><select id="sc-et">${Object.entries(D_TYPES).map(([k, n]) =>
         `<option value="${k}" ${k === st.entity_type ? 'selected' : ''}>${esc(n)}</option>`).join('')}</select></div>
       <div class="field"><label>条件（全部满足）</label>${rows}</div>
@@ -2421,7 +2473,15 @@ const A = {
         options: [{ value: '', label: '不使用规则' }, ...profileOptions],
         tip: '只显示该工具 profiles 目录里已有的规则；以后加统计主题只加规则文件' },
       { key: 'output_root', label: '主文件夹（运行结果放这里）', default: s.output_root || '',
-        placeholder: 'QQ_files/研究生处/宿舍未归统计', tip: '相对工作区根目录；第一次真正写入时才建目录' },
+        placeholder: 'QQ_files/研究生处/长期任务/宿舍未归统计', tip: '相对工作区根目录；第一次真正写入时才建目录' },
+      { key: 'semester_start', label: '本学期第 1 周周一（YYYY-MM-DD）', default: s.semester_start || '',
+        placeholder: '2026-08-31',
+        tip: '只影响按周例程的周期文件夹命名；填本学期第 1 周的周一，系统按每 7 天顺推第几周。换学期改这一项即可。',
+        showIf: v => v.freq === 'weekly' || v.freq === 'manual' },
+      { key: 'manual_period', label: '手动例程的周期口径', type: 'select', default: s.params?.period_kind || s.period_kind || s.routine_kind || 'daily',
+        options: [{ value: 'daily', label: '按天（每次运行按当天）' }, { value: 'weekly', label: '按周（日期范围+校历周次）' }, { value: 'monthly', label: '按月' }],
+        tip: '手动只表示「不自动跑」，仍然可以每週运行一次并按周归档；选按周即可用上面的第 1 周起点。',
+        showIf: v => v.freq === 'manual' },
       { key: 'catchup_days', label: '关机补跑最多几天', type: 'number', default: s.catchup_days === undefined ? 7 : s.catchup_days }
     ], async v => {
       const freq = v.freq || 'daily'
@@ -2432,7 +2492,9 @@ const A = {
         days: Array.isArray(v.days) ? v.days : [String(v.days)],
         enabled: freq === 'manual' ? 0 : (v.enabled ? 1 : 0),
         tool_id: v.tool_id || '', profile_code: v.profile_code || '',
-        output_root: v.output_root || '', catchup_days: Number(v.catchup_days)
+        output_root: v.output_root || '', catchup_days: Number(v.catchup_days),
+        params: { ...(s.params || {}), semester_start: String(v.semester_start || '').trim(),
+          period_kind: freq === 'manual' ? String(v.manual_period || 'daily') : '' }
       } })
       await refresh(); toast(freq === 'manual' ? '已保存为手动例程，不会自动运行' : '例程规则已保存', 'ok')
     })
@@ -2440,11 +2502,11 @@ const A = {
   'routine-run': async () => {
     const s = S.detail.routine
     if (!s) { toast('先配置例程运行规则', 'err'); return }
-    if (!confirm(`立即运行「${S.detail.title}」今天的运行？${s.tool_id ? '会调用工具并登记产出。' : '这个例程没绑定工具，只记录运行。'}`)) return
+    if (!confirm(`立即运行「${S.detail.title}」今天的运行？${s.tool_id ? '会调用工具并登记产出；' : ''}当前登记的文件会归入「${s.period_today || '本次周期'}」文件夹。`)) return
     const r = await api('/api/routines/' + S.current + '/run', { method: 'POST', apply: true,
       body: { run_date: new Date().toLocaleDateString('sv-SE') } })
     await refresh()
-    toast(r.skipped ? '今天已经手动运行过；要再跑一次请用「强制重跑」' : `已完成运行，工具${r.state === 'failed' ? '失败' : '完成'}`, r.skipped || r.state === 'failed' ? 'warn' : 'ok')
+    toast(r.skipped ? '今天已经手动运行过；要再跑一次请用「强制重跑」' : `已完成运行：归档登记文件 ${Number(r.input_count || 0)} 个，工具${r.state === 'failed' ? '失败' : '完成'}`, r.skipped || r.state === 'failed' ? 'warn' : 'ok')
   },
   'routine-toggle': async () => {
     const s = S.detail.routine
@@ -2595,6 +2657,16 @@ const A = {
   },
   'goto-archive': () => { S.tab = 'archive'; loadArchives().catch(err => toast(err.message, 'err')); render() },
   'archive-more': () => { S.archiveLimit = S.archiveLimit > 10 ? 10 : 9999; render() },
+  'archive-page': (el, page) => {
+    const n = Number(page || 1)
+    S.archivePage = Number.isFinite(n) && n > 0 ? n : 1
+    render()
+  },
+  'file-page': (el, page) => {
+    const n = Number(page || 1)
+    S.filePage = Number.isFinite(n) && n > 0 ? n : 1
+    render()
+  },
   'collector-refresh': async () => {
     const t = await api(`/api/sync/collector/tasks?task_id=${encodeURIComponent(S.current)}`)
     S.collectorTasks = t.items || []
@@ -3152,7 +3224,7 @@ const A = {
             tip, onChange: v => { st.f_value = v } })
         } else {
           list.push({ key: 'f_value', label: '条件值', type: 'text', default: st.f_value,
-            placeholder: '例如 电气工程（包含即算命中）', tip, onChange: v => { st.f_value = v } })
+            placeholder: '例如 示例专业（包含即算命中）', tip, onChange: v => { st.f_value = v } })
         }
       }
       if (st.kind === 'count') {
@@ -3525,7 +3597,17 @@ $('#main').addEventListener('change', async e => {
   const id = el.dataset.id, kind = el.dataset.change
   if (kind === 'data-q') { S.d.q = el.value; await loadData(); return }
   if (kind === 'archive-query') {
-    S.archiveQuery = el.value.trim(); S.archiveLimit = 10; render(); return
+    S.archiveQuery = el.value.trim(); S.archiveLimit = 10; S.archivePage = 1; render(); return
+  }
+  if (kind === 'file-limit') {
+    S.fileLimit = Number(el.value) || 10
+    S.filePage = 1
+    render(); return
+  }
+  if (kind === 'archive-page-size') {
+    S.archiveLimit = Number(el.value) || 10
+    S.archivePage = 1
+    render(); return
   }
   if (kind === 'library-kind') {
     S.libraryKind = el.dataset.id || 'notice'; S.libraryQuery = ''; S.libraryPage = 1; render(); return
@@ -3567,4 +3649,3 @@ $('.top-actions').addEventListener('click', async e => {
 })
 
 refresh().catch(e => { $('#main').innerHTML = `<div class="card"><b>加载失败</b><div class="hint">${esc(e.message)}</div></div>` })
-

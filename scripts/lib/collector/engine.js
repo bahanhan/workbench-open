@@ -321,7 +321,7 @@ class CollectorEngine {
    *
    * ⚠️ 传了 college 就**必须**按目标学院先过滤候选：
    *   两个任务表头相近时，若不过滤，先建的那个会把后建任务的文件全部抢走。
-   *   实测复现：用户任务「样表」目标只有「示例大学」，却把机械/化工交回表
+   *   实测复现：用户任务「样表」目标只有「示例大学」，却把示例A/示例I交回表
    *   认领走了，真正该收的任务一条都收不到。
    *
    * @param {string[]} header
@@ -771,7 +771,7 @@ class CollectorEngine {
     const files = []
 
     // ⚠️ **学院顺序 = task.colleges 的数组顺序**，汇总表里就按这个顺序逐学院排下去。
-    //    用户要求合并顺序可调（默认：机械→汽车→电气→光电→计信→化工），
+    //    用户要求合并顺序可调（默认：示例A→示例B→示例C→示例D→示例E→示例F→示例I），
     //    界面上调整顺序实际就是重排 task.colleges（见 Store.setCollegeOrder）。
     //    这里不做二次排序，保证"界面看到的顺序"就是"汇总表里的顺序"。
     for (const college of sortColleges(task.colleges || [])) {
@@ -1023,4 +1023,3 @@ module.exports = {
   isJunkFile,
   READABLE_EXT,
 }
-

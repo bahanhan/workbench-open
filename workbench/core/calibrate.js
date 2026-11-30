@@ -16,10 +16,7 @@ const dbx = require('./db')
 const events = require('./events')
 
 const COLLEGE_FULL = {
-  电气: '示例D学院', 光电: '示例E学院', 机械: '示例A学院',
-  化材: '示例I学院', 汽车: '示例C学院', 航空: '示例B学院',
-  计算机: '示例F学院', 师范: '示例K学院', 土建: '示例G学院',
-  研究生处: '研究生处', 经管: '经济与管示例H学院'
+  // 示例仓库不内置任何真实学院的简称映射；换成自己的数据时在这里补。
 }
 
 function jparse(s, d) { try { return JSON.parse(s || '') } catch { return d } }
@@ -42,7 +39,7 @@ function majorCore(v) {
   return s
 }
 
-/** 从「23级电气」「博一 农业工程」里把年级拆出来 */
+/** 从「23级示例D学院」「博一 农业工程」里把年级拆出来 */
 function splitGrade(major) {
   const s = String(major || '').trim()
   let m = s.match(/^(\d{2})\s*级\s*(.*)$/)
@@ -629,6 +626,3 @@ function check(app, db) {
 }
 
 module.exports = { plan, apply, check, majorCore, splitGrade, buildMajorAlias }
-
-
-
