@@ -37,12 +37,12 @@ const DEFAULT_CONFIG = {
   //    用户要求默认顺序为：机械 → 汽车 → 电气 → 光电 → 计信 → 化工。
   //    建任务后仍可在界面上逐个调整顺序（见 task.colleges）。
   defaultColleges: [
-    '机械工程学院',
-    '汽车工程学院',
-    '电气信息工程学院',
-    '光电工程学院',
-    '计算机信息工程学院',
-    '化工与材料学院',
+    '示例A学院',
+    '示例C学院',
+    '示例D学院',
+    '示例E学院',
+    '示例F学院',
+    '示例I学院',
   ],
   // GUI 页面端口
   uiPort: 6910,
@@ -1462,3 +1462,4 @@ class Store {
 }
 
 module.exports = { Store, DEFAULT_CONFIG, readJson, writeJsonAtomic }
+

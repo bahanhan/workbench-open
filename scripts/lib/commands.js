@@ -190,11 +190,11 @@ function createCommander(ctx) {
   /** 「分发 学院 老师 消息」→ 找联系人、写 tasks.json、返回预览文本 */
   function buildDispatch(text) {
     const rest = text.replace(/^分发\s*/, '').trim()
-    if (!rest) return '用法：分发 <学院> <老师> <消息>\n例如：分发 机械工程学院 王老师 明天上午九点开会'
+    if (!rest) return '用法：分发 <学院> <老师> <消息>\n例如：分发 示例A学院 王老师 明天上午九点开会'
 
     const parts = rest.split(/\s+/)
     if (parts.length < 3) {
-      return '参数不足。用法：分发 <学院> <老师> <消息>\n例如：分发 机械工程学院 王老师 明天上午九点开会'
+      return '参数不足。用法：分发 <学院> <老师> <消息>\n例如：分发 示例A学院 王老师 明天上午九点开会'
     }
     const collegeKey = parts[0]
     const teacherKey = parts[1]
@@ -399,3 +399,4 @@ function createCommander(ctx) {
 }
 
 module.exports = { createCommander }
+

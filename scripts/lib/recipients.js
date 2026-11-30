@@ -135,7 +135,7 @@ function byOrder(a, b) {
  * 选一个收件人。
  *
  * @param {Array} contacts loadContacts 的结果
- * @param {string} unit 单位名（可模糊：传入「化工」能匹配「化工与材料学院」）
+ * @param {string} unit 单位名（可模糊：传入「化工」能匹配「示例I学院」）
  * @param {{qq?:number|string, line?:string, requireWatch?:boolean}} [opts]
  * @returns {{ok:boolean, to?:object, candidates:Array, reason:string, unit?:string}}
  */
@@ -373,3 +373,4 @@ module.exports = {
   loadClassIndex,
   resolveCollegeByClass,
 }
+

@@ -16,10 +16,10 @@ const dbx = require('./db')
 const events = require('./events')
 
 const COLLEGE_FULL = {
-  电气: '电气信息工程学院', 光电: '光电工程学院', 机械: '机械工程学院',
-  化材: '化工与材料学院', 汽车: '汽车工程学院', 航空: '航空与飞行学院',
-  计算机: '计算机信息工程学院', 师范: '师范学院', 土建: '土木建设工程学院',
-  研究生处: '研究生处', 经管: '经济与管理学院'
+  电气: '示例D学院', 光电: '示例E学院', 机械: '示例A学院',
+  化材: '示例I学院', 汽车: '示例C学院', 航空: '示例B学院',
+  计算机: '示例F学院', 师范: '示例K学院', 土建: '示例G学院',
+  研究生处: '研究生处', 经管: '经济与管示例H学院'
 }
 
 function jparse(s, d) { try { return JSON.parse(s || '') } catch { return d } }
@@ -629,5 +629,6 @@ function check(app, db) {
 }
 
 module.exports = { plan, apply, check, majorCore, splitGrade, buildMajorAlias }
+
 
 

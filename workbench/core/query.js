@@ -564,7 +564,7 @@ function countEntities(db, entityType, opts = {}) {
 
 /**
  * 某个字段「现在真的有哪几个值、各多少人」—— 新建总览卡时用来做值下拉，
- * 不用用户自己猜值怎么拼写（学院写「电气」还是「电气信息工程学院」）。
+ * 不用用户自己猜值怎么拼写（学院写「电气」还是「示例D学院」）。
  */
 function fieldValues(db, entityType, code, limit = 200) {
   const et = String(entityType || 'student')
@@ -693,3 +693,4 @@ module.exports = {
   fieldConflictRows, conflictSignature, dupSignatureOf, valueSets, ignoredSignatures, dictItems,
   countEntities, fieldValues, listStatCards
 }
+

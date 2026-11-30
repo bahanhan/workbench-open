@@ -1367,7 +1367,7 @@ function openCardBuilder() {
           : '<div class="u">先选字段，下面会自动列出这个字段现有的值</div>'}
       </div>`
     }).join('')
-    return `<div class="hint">一层条件＝一个「且」。示例：<span class="mono">学费 = 未缴纳</span> → <span class="mono">学年段 = 26级</span> → <span class="mono">学院 = 电气信息工程学院</span>，三层下来就是那张精确卡。</div>
+    return `<div class="hint">一层条件＝一个「且」。示例：<span class="mono">学费 = 未缴纳</span> → <span class="mono">学年段 = 26级</span> → <span class="mono">学院 = 示例D学院</span>，三层下来就是那张精确卡。</div>
       <div class="field"><label>卡片名称（留空自动起名）</label><input id="sc-label" value="${esc(st.label)}" placeholder="例如 26级 · 电气 · 学费未缴"></div>
       <div class="field"><label>统计对象</label><select id="sc-et">${Object.entries(D_TYPES).map(([k, n]) =>
         `<option value="${k}" ${k === st.entity_type ? 'selected' : ''}>${esc(n)}</option>`).join('')}</select></div>
@@ -3195,7 +3195,7 @@ const A = {
       <div class="hint">
         选对象（学生/教师/联培/账号）→ 选一层条件字段 → <b>下面会自动列出这个字段现在真实有的值</b>（带人数）→ 勾选。<br>
         不够精确就「＋ 再加一层条件」，层与层是「且」。例：<span class="mono">学年段=26</span> 且
-        <span class="mono">学院=电气信息工程学院</span> 且 <span class="mono">学费=未缴纳</span>。<br>
+        <span class="mono">学院=示例D学院</span> 且 <span class="mono">学费=未缴纳</span>。<br>
         保存后卡片立刻出现，右上角 × 可删（只删卡，不动数据）。
       </div>
       <h3>要看分布和名单：＋ 新建统计</h3>
@@ -3567,3 +3567,4 @@ $('.top-actions').addEventListener('click', async e => {
 })
 
 refresh().catch(e => { $('#main').innerHTML = `<div class="card"><b>加载失败</b><div class="hint">${esc(e.message)}</div></div>` })
+

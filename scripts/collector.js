@@ -7,7 +7,7 @@
  *
  * 用法：
  *   node scripts/collector.js --init
- *   node scripts/collector.js --add-task "国家奖学金信息收集" --sample <样表.xlsx> --colleges "计算机信息工程学院,机械工程学院"
+ *   node scripts/collector.js --add-task "国家奖学金信息收集" --sample <样表.xlsx> --colleges "示例F学院,示例A学院"
  *   node scripts/collector.js --add-task "XX收集" --sample <样表.xlsx> --header-row 2   # 表头在第 2 行（第1行是标题）
  *   node scripts/collector.js --show-header "任务名"      # 预览样表前几行，看表头在第几行
  *   node scripts/collector.js --list-tasks
@@ -15,7 +15,7 @@
  *   node scripts/collector.js --scan                 # 把已归档的表格喂一遍（回填）
  *   node scripts/collector.js --aggregate "任务名"     # 手动汇总
  *   node scripts/collector.js --pending              # 待确认文件
- *   node scripts/collector.js --resolve 0 --task <id> --college "机械工程学院"
+ *   node scripts/collector.js --resolve 0 --task <id> --college "示例A学院"
  */
 
 const fs = require('node:fs')
@@ -286,3 +286,4 @@ main()
     console.error(`✗ ${err.stack || err.message}`)
     process.exit(1)
   })
+
