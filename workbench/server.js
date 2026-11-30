@@ -1243,8 +1243,8 @@ function bindRoutineParentFolder(db, routine, root, actor) {
 }
 
 /**
- * 运行前登记的例程文件：运行一次就把它们收进「日期范围+周次」周期子文件夹。
- * 任务文件夹内的文件移动；外部登记（如 QQ 下载、扫描稿）复制，原件不动。
+ * 运行前登记的例程文件：运行一次就把它们收进「周一至周五+周次」周期子文件夹。
+ * 任务文件夹内的文件移动；外部登记（如 QQ 下载、扫描稿）复制，归档成功后源副本移入待清理。
  */
 function archiveRoutineInputs(db, schedule, routine, runDate, runId, actor) {
   const root = routineOutputRoot(schedule, routine)
@@ -1257,10 +1257,16 @@ function archiveRoutineInputs(db, schedule, routine, runDate, runId, actor) {
     archive_dir: routineChildFolder(schedule, runDate, routine),
     chain_length: 1, include_outside: true
   })
-  if (!plan.files.length) return { count: 0, folder: plan.archive_path, files: [] }
+  if (!plan.files.length) return { count: 0, folder: plan.archive_path, files: [], cleanup: { moved: [], skipped: [], errors: [] } }
+  // 周期文件夹是「最终归宿」，外部源副本（研究生处、QQ 下载等）归档后要移入待清理。
+  // 先留一份归档前的引用，避免 DB 里的 file_path 更新成周期目录后找不到 source_path。
+  const cleanupRefs = refs.map(x => ({ ...x }))
   const r = folders.applyArchive(app, routine, plan, { dry_run: false, actor: actor || 'system' })
   const ok = (r.copied_list || []).filter(x => x.dest && !['missing_source', 'source_error', 'copy_hash_mismatch', 'error'].includes(x.result))
+  const copiedBad = (r.copied_list || []).some(x => ['missing_source', 'source_error', 'copy_hash_mismatch', 'error'].includes(x.result))
+  let cleanup = { moved: [], skipped: [], errors: [] }
   dbx.tx(db, () => {
+    const activeAbs = folders.taskAbs(app, routine)
     for (const f of ok) {
       const srcAbs = folders.fromRel(app, f.file_path)
       const destRel = String(f.dest || '').replace(/\\/g, '/')
@@ -1268,19 +1274,54 @@ function archiveRoutineInputs(db, schedule, routine, runDate, runId, actor) {
       let size = Number(f.size_bytes || 0)
       let mtime = ''
       try { const st = fs.statSync(destAbs); size = st.size; mtime = st.mtime.toISOString() } catch { /* ignore */ }
+      const relToActive = path.relative(activeAbs, srcAbs)
+      const outsideTask = relToActive.startsWith('..') || path.isAbsolute(relToActive)
       dbx.update(db, 'file_refs', f.id, {
         file_path: destRel, original_name: f.original_name || path.basename(destAbs),
         file_sha256: f.file_sha256 || '', size_bytes: size, mtime,
         source_ref: runId, folder_role: 'routine_run', selected_for_archive: 1,
         note: `例程运行 ${runDate} 自动归入周期文件夹`,
-        source_path: f.source_path || (path.resolve(srcAbs) !== path.resolve(destAbs) ? folders.toRel(app, srcAbs) : '')
+        // 任务文件夹内的文件是「移动」，原路径已不存在；只有外部登记才留源副本路径，供后续清理。
+        source_path: f.source_path || (outsideTask ? folders.toRel(app, srcAbs) : '')
       })
     }
     events.logEvent(db, { actor: actor || 'system', action: 'routine-archive-inputs', target_table: 'routine_runs',
       target_id: runId, new_value: `${routine.title} ${runDate}：${ok.length} 个登记文件 → ${r.manifest_path || plan.archive_path}` })
   })
+  // 归档成功后才清理外部副本；如果归档有失败项，先不动源文件，避免回退不了。
+  if (ok.length && !copiedBad) {
+    const cleanupSkip = copyCleanupSkipSet(db, app, routine.id)
+    cleanup = folders.moveTaskCopiesToTrash(app, routine, [
+      ...cleanupRefs,
+      ...qqSourceExtras(app, cleanupRefs, cleanupSkip)
+    ], { dry_run: false, skip: cleanupSkip })
+    events.logEvent(db, { actor: actor || 'system', action: 'routine-cleanup-sources', target_table: 'routine_runs',
+      target_id: runId, new_value: `${routine.title} ${runDate}：移入待清理 ${cleanup.moved.length} 个，跳过 ${cleanup.skipped.length} 个，失败 ${cleanup.errors.length} 个` })
+    if (cleanup.moved.length) {
+      dbx.tx(db, () => {
+        for (const m of cleanup.moved) {
+          const oldRel = String(m.source_path || '').replace(/\\/g, '/')
+          if (!oldRel) continue
+          const rows = dbx.all(db,
+            'SELECT * FROM file_refs WHERE task_id=? AND (file_path=? OR source_path=?)',
+            routine.id, oldRel, oldRel)
+          for (const ref of rows) {
+            if (ref.duplicate_of && String(ref.file_path || '').replace(/\\/g, '/') === oldRel) {
+              dbx.update(db, 'file_refs', ref.id, {
+                file_path: m.trash_path, folder_role: 'trash',
+                note: ((ref.note || '') + '；例程归档后副本移入待清理').replace(/^；/, '')
+              })
+            } else if (String(ref.source_path || '').replace(/\\/g, '/') === oldRel) {
+              dbx.update(db, 'file_refs', ref.id, { source_path: m.trash_path })
+            }
+          }
+        }
+      })
+    }
+  }
   return { count: ok.length, folder: r.manifest_path ? path.dirname(r.manifest_path) : plan.archive_path,
-    files: ok.map(x => ({ name: x.original_name, path: x.dest, result: x.result })), manifest: r.manifest_path || '' }
+    files: ok.map(x => ({ name: x.original_name, path: x.dest, result: x.result })), manifest: r.manifest_path || '',
+    cleanup }
 }
 
 async function executeRoutineSlot(schedule, routine, runDate, slot, opts = {}) {
@@ -1346,6 +1387,7 @@ async function executeRoutineSlot(schedule, routine, runDate, slot, opts = {}) {
     skipped: false, run_id: runId, task_id: child.task.id, run_date: runDate, slot,
     catchup: !!catchup, created: child.created, state, output_count: outputCount, error,
     input_count: Number(inputArchive.count || 0), folder_path: inputArchive.folder || routineChildFolder(schedule, runDate, routine),
+    input_cleanup: inputArchive.cleanup || { moved: [], skipped: [], errors: [] },
     tool_skipped: toolSkipped, tool_run_id: result.run_id || ''
   }
 }
@@ -2286,16 +2328,18 @@ async function handle(req, res, db) {
       dbx.insert(db, 'sop_cards', row)
       const warnings = []
       let files = []
+      let moved = null
       if (row.link_path) {
         try {
           const r = library.addCardFile(app, db, row, row.link_path, { category: '旧卡片入口', note: '新建时按原路径复制进备忘库' })
           files = [r.file]
+          moved = r.moved || null
           dbx.update(db, 'sop_cards', row.id, { link_path: '' })
         } catch (e) { warnings.push(e.message) }
       }
       events.logEvent(db, { actor, action: 'sopcard.create', target_table: 'sop_cards',
         target_id: row.id, new_value: row.title })
-      return { ok: true, dry_run: false, applied: true, row: { ...row, files }, warnings }
+      return { ok: true, dry_run: false, applied: true, row: { ...row, files }, moved, warnings }
     }))
   }
 
@@ -2307,15 +2351,17 @@ async function handle(req, res, db) {
     if (!srcRel) return send(res, 400, { ok: false, reason: '缺少 file_path' })
     if (!apply) return send(res, 200, { ok: true, dry_run: true, applied: false,
       preview: { card_id: card.id, file_path: srcRel, display_name: body.display_name || path.basename(srcRel) },
-      note: '预览：确认后复制到备忘库，不移动原文件' })
+      note: '预览：确认后复制到备忘库；没有任务归属时，源文件移入 _待清理' })
     try {
       return send(res, 200, dbx.tx(db, () => {
         const r = library.addCardFile(app, db, card, srcRel, {
-          display_name: body.display_name, category: body.category, note: body.note
+          display_name: body.display_name, category: body.category, note: body.note,
+          link_task_id: body.link_task_id || ''
         })
         events.logEvent(db, { actor, action: 'sopcard.add-file', target_table: 'sop_card_files',
           target_id: r.file.id, new_value: `${card.title}｜${r.file.display_name}` })
-        return { ok: true, dry_run: false, applied: true, file: r.file, duplicate: r.duplicate }
+        return { ok: true, dry_run: false, applied: true, file: r.file, duplicate: r.duplicate,
+          moved: r.moved || null }
       }))
     } catch (e) { return send(res, 400, { ok: false, reason: e.message }) }
   }
@@ -3385,21 +3431,35 @@ async function handle(req, res, db) {
         ? folders.applyArchive(app, task, plan, { dry_run: false, actor, ledgerRel: lp.rel })
         : { archive_path: '', copied: 0, skipped: 0, manifest_path: '', copied_list: [] }
       // 归档成功后才清外部副本，避免归档失败却先把原文件搬走。
+      const archiveOk = !hasFiles || (r.copied_list && !r.copied_list.some(x => ['error', 'copy_hash_mismatch', 'source_error', 'missing_source'].includes(x.result)))
       let copyCleanup = { moved: [], skipped: [], errors: [] }
-      if (hasFiles && r.copied_list && !r.copied_list.some(x => ['error', 'copy_hash_mismatch', 'source_error', 'missing_source'].includes(x.result))) {
+      let memoCleanup = { checked: 0, moved: [], skipped: [], errors: [] }
+      if (archiveOk) {
         const cleanupSkipAfter = copyCleanupSkipSet(db, app, taskId)
-        copyCleanup = folders.moveTaskCopiesToTrash(app, task, [
-          ...cleanupRefs,
-          ...qqSourceExtras(app, cleanupRefs, cleanupSkipAfter)
-        ], {
-          dry_run: false, sandboxRoot: body.sandbox_root || '',
-          skip: cleanupSkipAfter
-        })
-        if (copyCleanup.errors.length) {
-          warnings.push(`副本清理有 ${copyCleanup.errors.length} 个失败，文件仍留在原处`)
+        if (hasFiles) {
+          copyCleanup = folders.moveTaskCopiesToTrash(app, task, [
+            ...cleanupRefs,
+            ...qqSourceExtras(app, cleanupRefs, cleanupSkipAfter)
+          ], {
+            dry_run: false, sandboxRoot: body.sandbox_root || '',
+            skip: cleanupSkipAfter
+          })
+          if (copyCleanup.errors.length) {
+            warnings.push(`副本清理有 ${copyCleanup.errors.length} 个失败，文件仍留在原处`)
+          }
+          if (copyCleanup.skipped.length) {
+            warnings.push(`${copyCleanup.skipped.length} 个副本仍被其他任务或收集器引用，未搬走`)
+          }
         }
-        if (copyCleanup.skipped.length) {
-          warnings.push(`${copyCleanup.skipped.length} 个副本仍被其他任务或收集器引用，未搬走`)
+        // 备忘附件：任务归档即任务线终点。绑定本任务的外部原件移入待清理，备忘库副本保留。
+        memoCleanup = library.cleanupTaskMemoOriginals(app, db, taskId, {
+          skip: cleanupSkipAfter, sandboxRoot: body.sandbox_root || ''
+        })
+        if (memoCleanup.errors.length) {
+          warnings.push(`备忘原件清理有 ${memoCleanup.errors.length} 个失败，文件仍留在原处`)
+        }
+        if (memoCleanup.skipped.length) {
+          warnings.push(`${memoCleanup.skipped.length} 个备忘原件未搬走（仍被其他任务引用或已不存在）`)
         }
       }
       const result = dbx.tx(db, () => {
@@ -3449,7 +3509,7 @@ async function handle(req, res, db) {
           copied: r.copied, moved: r.moved || 0, skipped: r.skipped, manifest_path: r.manifest_path || '',
           archived_count: r.archived_count ?? r.copied, hash_changed: r.hash_changed || 0,
           copy_sync: copySync, copy_cleanup: copyCleanup,
-          memo_sync: memoSync,
+          memo_sync: memoSync, memo_cleanup: memoCleanup,
           has_files: hasFiles, chain_length: ch.length,
           warnings, ledger_path: lp.rel, ledger_anchor: `entry:${taskId}` }
       })
@@ -3664,10 +3724,12 @@ async function handle(req, res, db) {
     if (!s) return send(res, 400, { ok: false, reason: '该例程还没有日程，请先保存运行规则' })
     const runDate = String(body.run_date || routineSchedule.localDate(new Date()))
     if (!routineSchedule.parseDate(runDate)) return send(res, 400, { ok: false, reason: 'run_date 必须是 YYYY-MM-DD' })
-    const slot = body.force ? `manual-${routineSchedule.isoLocal(new Date()).slice(11).replace(/:/g, '')}` : 'manual'
+    // 手动运行不再按「同一天只允许一次」拦截：每次生成独立槽位，重复跑仍归入同一周期文件夹。
+    const stamp = routineSchedule.isoLocal(new Date()).slice(11).replace(/:/g, '') + '-' + Date.now().toString(36).slice(-4)
+    const slot = `manual-${stamp}`
     if (!apply) return send(res, 200, { ok: true, dry_run: true, applied: false,
-      run_date: runDate, slot, note: '确认时传 dry_run:false；会立即建当天子任务并跑工具' })
-    routineRunNow(s, routine, runDate, { slot, force: !!body.force, params: body.params })
+      run_date: runDate, slot, note: '确认时传 dry_run:false；会立即建当天子任务并跑工具；同一天可重复运行' })
+    routineRunNow(s, routine, runDate, { slot, force: true, params: body.params })
       .then(r => send(res, 200, { ok: true, dry_run: false, applied: true, ...r }))
       .catch(e => send(res, 500, { ok: false, reason: e.message }))
     return

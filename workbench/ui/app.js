@@ -6,7 +6,7 @@ const S = {
   meta: null, tasks: [], current: null, detail: null, tab: 'tasks',
   links: [], risks: [], sopCards: [], library: [], libraryQuery: '', libraryKind: 'notice', libraryPage: 1,
   closePreview: null, health: null,
-  closeMode: 'final', closeTarget: '', archives: null, archiveQuery: '',
+  closeMode: 'final', closeTarget: '', closeTargetQuery: '', archives: null, archiveQuery: '',
   // M5c：任务总账（一个任务一条记录，含经过与过程文件地址）
   ledger: null,
   archivePreview: null, importPreview: null, importItems: null, importSource: 'qq',
@@ -413,7 +413,7 @@ async function openTask(id) {
   S.tab = 'tasks'
   S.filePage = 1; S.archivePage = 1
   S.closePreview = null; S.archivePreview = null
-  S.closeMode = 'final'; S.closeTarget = ''
+  S.closeMode = 'final'; S.closeTarget = ''; S.closeTargetQuery = ''
   S.syncPreview = null
   S.detail = (await api('/api/tasks/' + id)).item
   // 例程卡要列可选工具；只在打开例程时补拉，不增加普通任务开销
@@ -744,8 +744,17 @@ function detailHtml(d) {
   // 有任一矩阵环节才出矩阵；材料报送本身不需要学院矩阵（即使库里还留着旧学院条目）
   const showColleges = !isInstant && (prof.hasE || prof.hasP || prof.hasNotify)
   const showMemo = !isRoutineTask(d)
-  const targetOptions = S.tasks.filter(t => t.id !== d.id)
-    .map(t => `<option value="${esc(t.id)}" ${S.closeTarget === t.id ? 'selected' : ''}>${esc(t.title)}</option>`).join('')
+  const targetQ = String(S.closeTargetQuery || '').trim().toLowerCase()
+  const isArchivedTask = t => !!(t.archived_at || t.archive_path)
+  const clueAt = t => String(t.created_at || t.start_at || t.updated_at || '')
+  const targetMatch = t => !targetQ ||
+    [t.title, t.note, t.keywords_json, t.owner].some(x => String(x || '').toLowerCase().includes(targetQ))
+  const targetCandidates = S.tasks.filter(t => t.id !== d.id && targetMatch(t))
+    .sort((a, b) => clueAt(b).localeCompare(clueAt(a)) || String(a.title).localeCompare(String(b.title)))
+  const targetOption = t => `<option value="${esc(t.id)}" ${S.closeTarget === t.id ? 'selected' : ''}>${esc(t.title)}${t.status === 'done' && !isArchivedTask(t) ? '（已完成未归档）' : ''}</option>`
+  const pendingTargets = targetCandidates.filter(t => !isArchivedTask(t) && t.status !== 'cancelled')
+  const archivedTargets = targetCandidates.filter(t => isArchivedTask(t) || t.status === 'cancelled')
+  const targetOptions = `${pendingTargets.length ? `<optgroup label="待办（${pendingTargets.length}）">${pendingTargets.map(targetOption).join('')}</optgroup>` : ''}${archivedTargets.length ? `<optgroup label="已归档 / 已取消（${archivedTargets.length}）">${archivedTargets.map(targetOption).join('')}</optgroup>` : ''}`
   const preview = S.closePreview ? `
     <div class="card"><h2>结项预览 ${S.closePreview.ok ? '<span class="badge ok">闸门通过</span>' : '<span class="badge err">未通过</span>'}</h2>
       ${S.closePreview.ok
@@ -775,7 +784,12 @@ function detailHtml(d) {
       <span class="ci-label">结项出口</span>
       <label class="cb"><input type="radio" name="close-mode" data-change="close-mode" value="final" ${S.closeMode === 'final' ? 'checked' : ''}> 直接结项</label>
       <label class="cb"><input type="radio" name="close-mode" data-change="close-mode" value="derive" ${S.closeMode === 'derive' ? 'checked' : ''}> 延伸</label>
-      ${S.closeMode === 'derive' ? `<select class="mini" data-change="close-target"><option value="">— 选任务 —</option>${targetOptions}</select>` : ''}
+      ${S.closeMode === 'derive' ? `<div class="close-target-pick">
+        <input class="mini" id="close-target-q" data-change="close-target-q" value="${esc(S.closeTargetQuery || '')}" placeholder="搜索任务标题 / 关键词">
+        <button class="btn sm" data-act="close-target-search">筛选</button>
+        ${targetQ ? `<button class="btn sm" data-act="close-target-clear">清除</button>` : ''}
+        <select class="mini" data-change="close-target"><option value="">— 选任务（${pendingTargets.length + archivedTargets.length}）—</option>${targetOptions}</select>
+      </div>` : ''}
       <span class="ci-tip">${S.closeMode === 'derive' ? '串成连续线索' : '线索到此为止'}</span>
     </div>`}
     ${d.note ? `<div class="hint">${esc(d.note)}</div>` : ''}
@@ -1920,7 +1934,7 @@ function sopView() {
   <div class="card sop-panel">
     <h2>SOP / 备忘卡 <span class="badge gray">${cards.length}</span>
       <button class="btn sm primary" data-act="sop-new">＋ 新建备忘卡</button></h2>
-    <div class="hint">放经常要查、但不适合归档的零散内容：住宿费与补贴、走读名单、照片证据、报销账号。带附件的卡会把文件复制进备忘库；从卡片登记到任务的文件，任务里改完会自动回写副本。</div>
+    <div class="hint">放经常要查、但不适合归档的零散内容：住宿费与补贴、走读名单、照片证据、报销账号。带附件的卡会把文件复制进备忘库；无任务归属时源文件移入 _待清理，有任务归属的随任务归档清理，备忘副本保留。</div>
     ${cards.length ? `<div class="sop-grid">${cards.map(sopCardHtml).join('')}</div>` : '<div class="empty">还没有备忘卡</div>'}
   </div>
   <div class="card">
@@ -2361,6 +2375,12 @@ const A = {
     })
   },
 
+  'close-target-search': () => {
+    const el = document.querySelector('#close-target-q')
+    S.closeTargetQuery = el ? el.value.trim() : ''
+    render()
+  },
+  'close-target-clear': () => { S.closeTargetQuery = ''; render() },
   'close-task': async () => {
     S.closePreview = await api('/api/tasks/' + S.current + '/close', {
       method: 'POST', body: { mode: S.closeMode, to_task_id: S.closeTarget, note: '' }
@@ -2433,6 +2453,8 @@ const A = {
       } catch { return [] }
     }
     const profileOptions = await profilesOf(s.tool_id)
+    const manualPeriodDefault = s.params?.period_kind ||
+      (['weekly', 'monthly'].includes(s.routine_kind) ? s.routine_kind : 'weekly')
     openForm('例程运行规则', [
       { key: 'freq', label: '运行频次', type: 'select', default: s.freq || 'daily',
         options: [
@@ -2478,9 +2500,9 @@ const A = {
         placeholder: '2026-08-31',
         tip: '只影响按周例程的周期文件夹命名；填本学期第 1 周的周一，系统按每 7 天顺推第几周。换学期改这一项即可。',
         showIf: v => v.freq === 'weekly' || v.freq === 'manual' },
-      { key: 'manual_period', label: '手动例程的周期口径', type: 'select', default: s.params?.period_kind || s.period_kind || s.routine_kind || 'daily',
-        options: [{ value: 'daily', label: '按天（每次运行按当天）' }, { value: 'weekly', label: '按周（日期范围+校历周次）' }, { value: 'monthly', label: '按月' }],
-        tip: '手动只表示「不自动跑」，仍然可以每週运行一次并按周归档；选按周即可用上面的第 1 周起点。',
+      { key: 'manual_period', label: '归档周期（手动例程）', type: 'select', default: manualPeriodDefault,
+        options: [{ value: 'daily', label: '按天（每次运行按当天）' }, { value: 'weekly', label: '按周（周一至周五+校历周次）' }, { value: 'monthly', label: '按月' }],
+        tip: '手动只表示「不自动跑」；默认按周，同一周内跑几次都归入同一个周期文件夹。',
         showIf: v => v.freq === 'manual' },
       { key: 'catchup_days', label: '关机补跑最多几天', type: 'number', default: s.catchup_days === undefined ? 7 : s.catchup_days }
     ], async v => {
@@ -2502,11 +2524,12 @@ const A = {
   'routine-run': async () => {
     const s = S.detail.routine
     if (!s) { toast('先配置例程运行规则', 'err'); return }
-    if (!confirm(`立即运行「${S.detail.title}」今天的运行？${s.tool_id ? '会调用工具并登记产出；' : ''}当前登记的文件会归入「${s.period_today || '本次周期'}」文件夹。`)) return
+    if (!confirm(`立即运行「${S.detail.title}」今天的运行？${s.tool_id ? '会调用工具并登记产出；' : ''}当前登记的文件会归入「${s.period_today || '本次周期'}」文件夹。同一天可重复运行，仍归入同一周期文件夹。`)) return
     const r = await api('/api/routines/' + S.current + '/run', { method: 'POST', apply: true,
       body: { run_date: new Date().toLocaleDateString('sv-SE') } })
     await refresh()
-    toast(r.skipped ? '今天已经手动运行过；要再跑一次请用「强制重跑」' : `已完成运行：归档登记文件 ${Number(r.input_count || 0)} 个，工具${r.state === 'failed' ? '失败' : '完成'}`, r.skipped || r.state === 'failed' ? 'warn' : 'ok')
+    const cleaned = Number((r.input_cleanup && r.input_cleanup.moved) ? r.input_cleanup.moved.length : 0)
+    toast(r.skipped ? '本次运行被跳过（自动任务当天已成功）；手动运行可再次执行' : `已完成运行：归档登记文件 ${Number(r.input_count || 0)} 个${cleaned ? `，${cleaned} 个源副本移入待清理` : ''}，工具${r.state === 'failed' ? '失败' : '完成'}`, r.skipped || r.state === 'failed' ? 'warn' : 'ok')
   },
   'routine-toggle': async () => {
     const s = S.detail.routine
@@ -2894,14 +2917,18 @@ const A = {
     const c = (S.sopCards || []).find(x => x.id === id)
     if (!c) { toast('卡片不存在', 'err'); return }
     openForm('添加备忘附件', [
-      { key: 'file_path', label: '文件路径', type: 'filepath', default: '', placeholder: '选一个文件；会复制到备忘库', tip: '原文件不移动；如果文件在任务文件夹里，任务仍为主档。' },
+      { key: 'file_path', label: '文件路径', type: 'filepath', default: '', placeholder: '选一个文件；会复制到备忘库', tip: '复制进备忘库；文件没有任务归属时，源文件移入 _待清理。' },
       { key: 'display_name', label: '显示名（留空用文件名）', default: '' },
       { key: 'category', label: '分类', default: '', placeholder: '如：名单 / 模板 / 通知 / 照片' },
       { key: 'note', label: '备注', default: '' }
     ], async v => {
       if (!v.file_path) throw new Error('请选择文件')
       await api(`/api/sop-cards/${id}/files`, { method: 'POST', body: v, apply: true })
-      await loadRisks(); toast('附件已复制进备忘库', 'ok')
+        .then(r => {
+          const moved = r && r.moved && r.moved.moved
+          toast(moved ? '附件已复制进备忘库；源文件已移入待清理' : '附件已复制进备忘库', moved ? 'ok' : '')
+        })
+      await loadRisks()
     })
   },
   'sop-file-sync': async (el, id) => {
@@ -2926,7 +2953,7 @@ const A = {
       { key: 'version_tag', label: '版本标记', type: 'select', default: 'draft',
         options: [{ value: 'draft', label: '草稿' }, { value: 'final', label: '最终版' }] },
       { key: 'note', label: '备注', default: '' },
-      { key: 'hint', label: '说明', type: 'static', default: `将复制「${f.display_name}」到任务活动文件夹，任务里修改后归档会回写备忘副本。` }
+      { key: 'hint', label: '说明', type: 'static', default: `将复制「${f.display_name}」到任务活动文件夹，任务里修改后归档会回写备忘副本；任务归档时清理外部原件，备忘副本保留。` }
     ], async v => {
       await api(`/api/sop-card-files/${id}/register-task`, { method: 'POST', body: v, apply: true })
       await loadRisks(); toast('已复制进任务；任务为主档，归档时同步备忘副本', 'ok')
@@ -3618,6 +3645,7 @@ $('#main').addEventListener('change', async e => {
   }
   if (kind === 'close-mode') { S.closeMode = el.value; S.closePreview = null; render(); return }
   if (kind === 'close-target') { S.closeTarget = el.value; return }
+  if (kind === 'close-target-q') { S.closeTargetQuery = el.value.trim(); render(); return }
   if (kind === 'cal-range') { S.calRange = el.value; await loadCalendar(); return }
   if (kind === 'cal-from') { S.calFrom = el.value; await loadCalendar(); return }
   if (kind === 'cal-to') { S.calTo = el.value; await loadCalendar(); return }

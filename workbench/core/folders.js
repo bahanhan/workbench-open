@@ -932,7 +932,7 @@ function applyArchive(app, task, plan, opts = {}) {
   const manifest = {
     task_id: task.id, task_title: task.title, archived_at: new Date().toISOString(),
     archived_by: opts.actor || 'user', chain_length: plan.chain_length,
-    policy: '任务文件夹内文件归档后移动；任务文件夹外的原文件保持不动；以 version_tag=final 为最终确认版；任务与线索统一记入任务总账.md',
+    policy: '任务文件夹内文件归档后移动；任务文件夹外的登记副本归档后移入待清理（仍被其他在办任务或收集器引用的除外）；以 version_tag=final 为最终确认版；任务与线索统一记入任务总账.md',
     ledger: opts.ledgerRel || '',
     files: copiedList.map(f => ({
       name: f.original_name, dest: f.dest_name, sha256: f.file_sha256,

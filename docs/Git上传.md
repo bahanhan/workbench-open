@@ -1,8 +1,8 @@
 # 上传到 Git 与版本发布
 
-这份说明按当前仓库状态写：`workbench-open` 已经有 `.git`、分支 `main`、已有提交、标签 `v0.1.0` 和 `v0.2.0`，但还没有配置远程仓库。**不要重新 `git init`**，否则会把现有历史覆盖掉。
+这份说明按当前仓库状态写：`workbench-open` 已经有 `.git`、分支 `main`、已有提交、标签 `v0.1.0`、`v0.2.0` 和 `v0.3.0`，但还没有配置远程仓库。**不要重新 `git init`**，否则会把现有历史覆盖掉。
 
-只上传 `D:\work_zone\workbench-open` 这个目录，不要上传外层 `work_zone` 的真实数据、`runtime`、`QQ_files`、`collector/output`、`.env`。
+只上传 `<仓库目录>`（即 `workbench-open` 本身）这个目录，不要上传外层工作区的真实数据、`runtime`、`QQ_files`、`collector/output`、`.env`。
 
 ## 1. 先在平台上建空仓库
 
@@ -51,7 +51,7 @@ GitHub 从 2021 年起不再接受账号密码推送，必须用 **Personal Acce
 ssh-keygen -t ed25519 -C "你的邮箱"
 ```
 
-一路回车，默认生成在 `C:\Users\<你>\.ssh\id_ed25519` 和 `.pub`。查看公钥并复制：
+一路回车，默认生成在 `%USERPROFILE%\.ssh\id_ed25519` 和 `.pub`。查看公钥并复制：
 
 ```powershell
 Get-Content $env:USERPROFILE\.ssh\id_ed25519.pub
@@ -131,7 +131,7 @@ git push origin v0.2.0
 
 不想敲命令，可以用 **GitHub Desktop** 或 **Gitee 的图形客户端**：
 
-1. 客户端里选择“Add existing repository”，指向 `D:\work_zone\workbench-open`。
+1. 客户端里选择“Add existing repository”，指向 `<仓库目录>`。
 2. 在客户端里 Publish repository / 推送。
 3. 登录、授权都在客户端里完成，助手不需要接触你的账号。
 

@@ -129,6 +129,7 @@ function moveToCleanup(app, db, srcAbs, label, opts = {}) {
 /**
  * 给备忘卡添加一个附件：复制到备忘库，登记元数据。
  * 同一张卡内相同内容默认复用一条记录，避免重复加入同一文件。
+ * 没有任务归属的源文件：复制成功后移入 _待清理；有 link_task_id 的按任务线走。
  */
 function addCardFile(app, db, card, srcRel, opts = {}) {
   const srcAbs = folders.fromRel(app, srcRel)
@@ -136,9 +137,21 @@ function addCardFile(app, db, card, srcRel, opts = {}) {
   const k = folders.pathKind(srcAbs)
   if (k === 'dir') throw new Error('备忘附件暂只支持单个文件；文件夹请用卡片原来的文件夹入口')
   const sha = shaOf(srcAbs)
+  const linkTaskId = String(opts.link_task_id || '')
+  const cleanupAfterCopy = file => {
+    if (linkTaskId || String(file && file.link_task_id || '')) {
+      return { moved: false, reason: '有任务归属，按任务线在归档时清理' }
+    }
+    if (opts.move_original === false) return { moved: false, reason: '保留原件' }
+    try {
+      return moveToCleanup(app, db, srcAbs, card.title || '备忘附件', opts)
+    } catch (e) {
+      return { moved: false, reason: e.message }
+    }
+  }
   const existing = db.prepare('SELECT * FROM sop_card_files WHERE card_id=? AND file_sha256=?').get(card.id, sha)
   if (existing && fs.existsSync(folders.fromRel(app, existing.stored_path))) {
-    return { file: existing, duplicate: true }
+    return { file: existing, duplicate: true, moved: cleanupAfterCopy(existing) }
   }
   const dir = cardDir(app, card, opts)
   fs.mkdirSync(dir, { recursive: true })
@@ -165,7 +178,7 @@ function addCardFile(app, db, card, srcRel, opts = {}) {
     file_kind: kindOf(dest),
     doc_key: String(opts.doc_key || docKey(display)),
     version: Number(opts.version) || 1,
-    link_task_id: String(opts.link_task_id || ''),
+    link_task_id: linkTaskId,
     link_ref_id: String(opts.link_ref_id || ''),
     sync_mode: String(opts.sync_mode || 'copy'),
     is_current: 1,
@@ -180,7 +193,7 @@ function addCardFile(app, db, card, srcRel, opts = {}) {
     row.file_sha256, row.size_bytes, row.file_kind, row.doc_key, row.version,
     row.link_task_id, row.link_ref_id, row.sync_mode, row.is_current, row.note, row.created_at, row.updated_at)
   db.prepare('UPDATE sop_cards SET updated_at=? WHERE id=?').run(at, card.id)
-  return { file: row, duplicate: false }
+  return { file: row, duplicate: false, moved: cleanupAfterCopy(row) }
 }
 
 /**
@@ -346,6 +359,30 @@ function syncTaskMirrors(app, db, taskId, opts = {}) {
   return { checked: refs.length, updated, skipped, errors }
 }
 
+/**
+ * 任务归档时清理「已绑定该任务的备忘附件」的外部原件。
+ * 任务为主档：任务文件夹内的原件由 moveTaskCopiesToTrash 保护，不会在这里搬；
+ * 只处理备忘添加时留在外部、后来又绑定到该任务的原件。备忘库副本始终保留。
+ */
+function cleanupTaskMemoOriginals(app, db, taskId, opts = {}) {
+  const rows = db.prepare('SELECT * FROM sop_card_files WHERE link_task_id=?').all(taskId)
+  const skip = opts.skip instanceof Set ? opts.skip : new Set()
+  const out = { checked: rows.length, moved: [], skipped: [], errors: [] }
+  for (const row of rows) {
+    if (!row.original_path) continue
+    const abs = folders.fromRel(app, row.original_path)
+    if (!fs.existsSync(abs)) { out.skipped.push({ id: row.id, reason: '原件已不存在' }); continue }
+    const key = path.resolve(abs).toLowerCase()
+    if (skip.has(key)) { out.skipped.push({ id: row.id, reason: '仍被其他任务或收集器引用' }); continue }
+    try {
+      const r = moveToCleanup(app, db, abs, `备忘-${row.display_name || '附件'}`, opts)
+      if (r.moved) out.moved.push({ id: row.id, from: row.original_path, path: r.path })
+      else out.skipped.push({ id: row.id, reason: r.reason })
+    } catch (e) { out.errors.push({ id: row.id, error: e.message }) }
+  }
+  return out
+}
+
 /** 旧卡片 link_path 迁移：文件型路径复制进备忘库；目录/不存在路径保持原样。 */
 function migrateLegacyCards(app, db, opts = {}) {
   const cards = db.prepare("SELECT * FROM sop_cards WHERE enabled=1 AND link_path<>''").all()
@@ -357,7 +394,7 @@ function migrateLegacyCards(app, db, opts = {}) {
     if (!fs.existsSync(abs)) { skipped.push({ card_id: card.id, reason: '路径不存在' }); continue }
     if (folders.pathKind(abs) === 'dir') { skipped.push({ card_id: card.id, reason: '目录入口保留原样' }); continue }
     try {
-      const r = addCardFile(app, db, card, card.link_path, { category: '旧卡片入口', note: '由原 link_path 迁移' })
+      const r = addCardFile(app, db, card, card.link_path, { category: '旧卡片入口', note: '由原 link_path 迁移', move_original: false })
       db.prepare('UPDATE sop_cards SET link_path=?, updated_at=? WHERE id=?').run('', new Date().toISOString(), card.id)
       migrated.push({ card_id: card.id, file_id: r.file.id })
     } catch (e) { skipped.push({ card_id: card.id, reason: e.message }) }
@@ -368,5 +405,5 @@ function migrateLegacyCards(app, db, opts = {}) {
 module.exports = {
   paths, safe, uniqueName, docKey, parseNumber, cardDir, itemDir,
   moveToCleanup, addCardFile, addLibraryFile, createLibraryItem,
-  syncTaskMirrors, migrateLegacyCards
+  syncTaskMirrors, cleanupTaskMemoOriginals, migrateLegacyCards
 }
