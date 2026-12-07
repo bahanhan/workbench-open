@@ -26,3 +26,10 @@ __pycache__/
 workbench/tools/qq-mcp/
 workbench/tools/comm-publish/
 workbench/tools/*/node_modules/
+
+# 公众号编辑工具不进公开仓库（独立工具台分发）
+workbench/wx/
+workbench/tools/wechat/
+workbench/config/wechat.json
+workbench/config/wechat.secret.json
+workbench/config/wx-sources.json

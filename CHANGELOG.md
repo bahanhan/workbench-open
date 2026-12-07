@@ -1,5 +1,12 @@
 # Changelog
 
+## 未发布 · 2026-12-07
+
+- README 重排：把「让 Agent 安装」提到最前，先给可粘贴的安装话术，再讲功能和手动安装。
+- 明确开放版边界：不包含公众号编辑器（135/秀米编译、AppID/AppSecret、草稿推送）；公众号编辑改由独立「本地工具台」分发包维护。
+- `.gitignore` 增加 `workbench/wx/`、`workbench/tools/wechat/`、`workbench/config/wechat.json`、`wechat.secret.json`、`wx-sources.json` 的隔离规则。
+- `docs/工具安装.md`、`docs/工作台使用说明.md`、`docs/数据与隐私.md` 同步开放版边界和公开仓库检查命令。
+
 ## 0.3.0（2026-11-30）
 
 - 手动例程同一周内可重复运行：每次生成独立槽位，不再因「今天已经手动运行过」被跳过；重复运行仍归入同一个周文件夹。
