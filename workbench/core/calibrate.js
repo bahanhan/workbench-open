@@ -16,7 +16,10 @@ const dbx = require('./db')
 const events = require('./events')
 
 const COLLEGE_FULL = {
-  // 示例仓库不内置任何真实学院的简称映射；换成自己的数据时在这里补。
+  电气: '示例D学院', 光电: '示例E学院', 机械: '示例A学院',
+  化材: '示例I学院', 汽车: '示例C学院', 航空: '示例B学院',
+  计算机: '示例F学院', 师范: '示例K学院', 土建: '示例G学院',
+  研究生处: '研究生处', 经管: '示例H学院'
 }
 
 function jparse(s, d) { try { return JSON.parse(s || '') } catch { return d } }
@@ -39,7 +42,7 @@ function majorCore(v) {
   return s
 }
 
-/** 从「23级示例D学院」「博一 农业工程」里把年级拆出来 */
+/** 从「23级电气」「博一 农业工程」里把年级拆出来 */
 function splitGrade(major) {
   const s = String(major || '').trim()
   let m = s.match(/^(\d{2})\s*级\s*(.*)$/)
@@ -186,7 +189,7 @@ function stepStatus(db, c) {
   const todo = items.filter(x => x.found && x.old_status !== x.status)
   return {
     id: 'status-override', title: '学籍状态按权威口径落定',
-    count: todo.length, note: '示例学生A休学；示例学生B/示例学生C/示例学生D/示例学生E未报到',
+    count: todo.length, note: '王瑞休学；李锋/卞雨茜/刘澄炜/张振扬未报到',
     samples: items.map(x => x.found ? `${x.name} → ${x.status_note || x.status}` : `${x.name}（未找到，跳过）`),
     missing: items.filter(x => !x.found).map(x => `${x.name}/${x.biz_key}`),
     _items: todo

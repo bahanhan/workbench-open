@@ -132,6 +132,8 @@ const DDL = [
     happened_in_task TEXT NOT NULL DEFAULT '',
     hit_count INTEGER NOT NULL DEFAULT 1,
     enabled INTEGER NOT NULL DEFAULT 1,
+    -- 是否在新建同类环节任务时自动复制一份；默认 0，只在风险库手动勾选后开启
+    auto_add INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
   )`,
@@ -397,6 +399,21 @@ const DDL = [
   )`,
   `CREATE INDEX IF NOT EXISTS idx_file_refs_task ON file_refs(task_id)`,
   `CREATE INDEX IF NOT EXISTS idx_file_refs_sha ON file_refs(task_id, file_sha256)`,
+
+  // 手动取消登记后的“不再扫描”名单：同一任务、同一路径、同一内容才忽略。
+  // 文件被改写（sha 变化）或换了新路径时，会重新成为候选。
+  `CREATE TABLE IF NOT EXISTS file_ignores (
+    id TEXT PRIMARY KEY,
+    task_id TEXT NOT NULL,
+    file_path TEXT NOT NULL DEFAULT '',
+    file_sha256 TEXT NOT NULL DEFAULT '',
+    original_name TEXT NOT NULL DEFAULT '',
+    ignored_by TEXT NOT NULL DEFAULT '',
+    ignored_at TEXT NOT NULL,
+    note TEXT NOT NULL DEFAULT ''
+  )`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS idx_file_ignores_key ON file_ignores(task_id, file_path, file_sha256)`,
+  `CREATE INDEX IF NOT EXISTS idx_file_ignores_task ON file_ignores(task_id)`,
 
   `CREATE TABLE IF NOT EXISTS archive_records (
     id TEXT PRIMARY KEY,
@@ -731,7 +748,11 @@ const COLUMN_MIGRATIONS = {
     doc_key: "TEXT NOT NULL DEFAULT ''",
     // 收进任务时的原始路径。file_path 指向任务文件夹副本，source_path 保留来源，
     // 归档前用它做最后一次版本校准，归档后用它把外部副本移入待清理。
-    source_path: "TEXT NOT NULL DEFAULT ''"
+    source_path: "TEXT NOT NULL DEFAULT ''",
+    // 2026-12-18：三处副本判定「谁被改过」的基线：上一次登记/校准达成一致时的内容哈希。
+    // 只在登记和副本校准写回时更新；「更新任务文件」跟进磁盘现状时只改 file_sha256，不动它，
+    // 否则用户改完主档再校准会把旧副本当成「偏离基线的新版本」而回退。
+    base_sha256: "TEXT NOT NULL DEFAULT ''"
   },
   // 通讯新闻：发布渠道（可多选；publish_channel/subchannel 保留第一项兼容旧数据）
   news_posts: {
@@ -751,6 +772,12 @@ const COLUMN_MIGRATIONS = {
   // M4b：联合培养登记（002 表）在建学生前无法确定学号，单独记录来源批次。
   entities: {
     person_kind: "TEXT NOT NULL DEFAULT ''"
+  },
+  // 2026-12-07：风险库默认不再向新任务自动播种；只有显式勾选“自动加入”的条目才播种。
+  risk_library: {
+    auto_add: 'INTEGER NOT NULL DEFAULT 0',
+    // 2026-12-11：关键词（逗号分隔），任务端可跨环节按关键词搜到这条坑
+    keywords: "TEXT NOT NULL DEFAULT ''"
   }
 }
 
@@ -760,7 +787,7 @@ const EXPECTED_TABLES = [
   'sop_card_files', 'library_items', 'library_files',
   'news_posts',
   'attachments', 'events', 'links', 'reminders',
-  'task_folders', 'file_refs', 'archive_records', 'tool_runs', 'import_queue',
+  'task_folders', 'file_refs', 'file_ignores', 'archive_records', 'tool_runs', 'import_queue',
   // M3 主数据域
   'entities', 'field_sources', 'entity_contacts', 'entity_candidates',
   'import_batches', 'mapping_templates', 'views', 'credentials', 'sync_state',
@@ -807,6 +834,23 @@ function migrate(db) {
       added.push(`${table}.${col}`)
     }
   }
+  // 新补的基线列：历史登记按「当前登记哈希」回填——那是旧逻辑下登记与校准的同一份内容。
+  if (added.includes('file_refs.base_sha256')) {
+    try { db.exec("UPDATE file_refs SET base_sha256 = file_sha256 WHERE (base_sha256 = '' OR base_sha256 IS NULL) AND file_sha256 <> ''") } catch { /* ignore */ }
+  }
+  // 清掉「主档已删、副本登记还挂着」的孤儿副本（旧版取消登记只删了主档留下的）。
+  // 孤儿副本界面上看不见，却会被同内容判重命中，导致取消过的文件再也手动登记不回来。幂等，每次启动跑一遍。
+  try {
+    const dups = db.prepare("SELECT id, duplicate_of FROM file_refs WHERE duplicate_of <> '' AND duplicate_of IS NOT NULL").all()
+    const find = db.prepare('SELECT 1 x FROM file_refs WHERE id=?')
+    let cleaned = 0
+    for (const r of dups) {
+      if (find.get(r.duplicate_of)) continue
+      db.prepare('DELETE FROM file_refs WHERE id=?').run(r.id)
+      cleaned++
+    }
+    if (cleaned) console.log(`[migrate] 清理孤儿副本登记 ${cleaned} 条`)
+  } catch { /* ignore */ }
   return added
 }
 

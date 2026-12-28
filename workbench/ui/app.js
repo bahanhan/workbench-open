@@ -4,7 +4,9 @@
 
 const S = {
   meta: null, tasks: [], current: null, detail: null, tab: 'tasks',
-  links: [], risks: [], sopCards: [], library: [], libraryQuery: '', libraryKind: 'notice', libraryPage: 1,
+  links: [], risks: [], sopCards: [], sopExpanded: {}, library: [], libraryQuery: '', libraryKind: 'notice', libraryPage: 1,
+  // W20：备忘卡按标题 / 关键词过滤；风险库关键词挑选；运行日志统计
+  sopQuery: '', riskPickQuery: '', logStat: null, logKeepDays: 7,
   closePreview: null, health: null,
   closeMode: 'final', closeTarget: '', closeTargetQuery: '', archives: null, archiveQuery: '',
   // M5c：任务总账（一个任务一条记录，含经过与过程文件地址）
@@ -25,6 +27,8 @@ const S = {
   },
   // M4 核对：统一清单 + 收集器同步预览 + 纸质多选
   conflicts: null, syncPreview: null, collectorTasks: null,
+  // 三处副本校准：打开任务时 dry-run 的检查结果
+  copyCheck: null,
   // M5d：学院候选（学院矩阵的“还能加”列表）与默认 6 院
   collegeCandidates: [], collegeDefaults: []
 }
@@ -34,6 +38,11 @@ const esc = v => String(v === undefined || v === null ? '' : v)
   .replace(/"/g, '&quot;').replace(/'/g, '&#39;')
 const iso = () => new Date().toISOString()
 const jparse = (s, f) => { try { return JSON.parse(s || '') } catch { return f } }
+/** 超长文本截断（用于任务名、文件名这类要挤在胶囊里的场景） */
+const clip = (s, n) => {
+  const t = String(s === undefined || s === null ? '' : s)
+  return t.length > n ? t.slice(0, Math.max(1, n - 1)) + '…' : t
+}
 
 async function api(p, { method = 'GET', body = null, apply = false } = {}) {
   const o = { method, headers: { 'Content-Type': 'application/json' } }
@@ -65,8 +74,12 @@ let modalCb = null
 let modalMode = 'form'
 let customActions = null
 
-function collectFormVals(root, fields) {
-  const out = {}
+/** 多行路径文本 → 数组 */
+function splitPathLines(v) {
+  return String(v || '').split(/\r?\n/).map(s => s.trim()).filter(Boolean)
+}
+
+function collectFormVals(root, fields) {  const out = {}
   for (const f of fields) {
     if (f.type === 'static') continue
     if (f.type === 'segmented') {
@@ -114,6 +127,11 @@ function fieldHtml(f) {
   } else if (f.type === 'filepath') {
     inner = `<div class="path-row"><input type="text" data-k="${esc(f.key)}" value="${esc(v)}"
       placeholder="${esc(f.placeholder || '')}"><button class="btn sm" data-act="pick-path" data-key="${esc(f.key)}" data-allow-dir="${f.allowDir ? '1' : ''}">浏览…</button></div>`
+  } else if (f.type === 'filepaths') {
+    inner = `<div class="paths-box"><textarea data-k="${esc(f.key)}" rows="3"
+      placeholder="${esc(f.placeholder || '一行一个文件路径，也可以用「浏览添加」一次选多个')}">${esc(v)}</textarea>
+      <div class="row-actions"><button class="btn sm" data-act="pick-paths" data-key="${esc(f.key)}">＋ 浏览添加</button>
+        <span class="hint">可一次选多个文件；一行一个路径</span></div></div>`
   } else if (f.type === 'checkbox') {
     return `<div class="field field-check" data-field="${esc(f.key)}"><label class="checkline"><input type="checkbox" data-k="${esc(f.key)}" ${v ? 'checked' : ''}> <span>${esc(f.label)}</span></label>${tip}</div>`
   } else if (f.type === 'static') {
@@ -189,6 +207,17 @@ $('#modal-fields').addEventListener('click', async e => {  // 表单里的「浏
     })
     return
   }
+  const pps = e.target.closest('[data-act="pick-paths"]')
+  if (pps) {
+    openPathPicker(paths => {
+      const inp = $('#modal-fields').querySelector(`[data-k="${pps.dataset.key}"]`)
+      if (!inp) return
+      const old = String(inp.value || '').split(/\r?\n/).map(s => s.trim()).filter(Boolean)
+      for (const p of (Array.isArray(paths) ? paths : [paths])) if (p && !old.includes(p)) old.push(p)
+      inp.value = old.join('\n')
+    }, { multi: true, title: '选择文件（可多选）' })
+    return
+  }
   if (modalMode !== 'custom' || !customActions) return
   const el = e.target.closest('[data-mact]')
   if (!el) return
@@ -207,18 +236,89 @@ function openPathPicker(cb, opts = {}) {
   mask.innerHTML = `<div class="picker-box">
     <div class="picker-head"><b>${esc(opts.title || '选择过程文件')}</b>
       <span class="mono small" id="pk-path"></span>
+      ${opts.multi ? '<button class="btn xs primary" data-pk="pickmulti">加入选中（0）</button>' : ''}
       ${opts.allowDir ? '<button class="btn xs primary" data-pk="pickdir">选中当前文件夹</button>' : ''}
       <button class="btn xs" data-pk="close">关闭</button></div>
     <div class="picker-shortcuts" id="pk-shortcuts"></div>
+    <div class="picker-types" id="pk-types"></div>
     <div class="picker-list" id="pk-list"><div class="empty sm">加载中…</div></div>
-    <div class="hint">只列本机目录里的文件名与大小，不读内容、不写盘；可以浏览整台电脑。选中文件后填入绝对路径。${opts.allowDir ? '进入目标文件夹后点「选中当前文件夹」。' : ''}</div>
+    <div class="hint">能浏览整台电脑；选好文件后路径自动填回去。${opts.allowDir ? '要整夹登记，就进到目标文件夹点「选中当前文件夹」。' : ''}</div>
   </div>`
   document.body.appendChild(mask)
   const listEl = mask.querySelector('#pk-list')
   const pathEl = mask.querySelector('#pk-path')
   const shortcutsEl = mask.querySelector('#pk-shortcuts')
+  const typesEl = mask.querySelector('#pk-types')
   let current = opts.path || ''
+  let entries = []
+  let typeKey = 'all'
+  let childKey = ''
+  const selected = new Map()
   const close = () => mask.remove()
+
+  // 配置来自 config/file-types.json（由 /api/meta 的 fileTypes 带回）；
+  // 没有配置时退化为「全部」，浏览功能仍然可用。
+  const groups = ((S.meta && S.meta.fileTypes && S.meta.fileTypes.groups) || [])
+    .filter(g => g && g.key && g.label)
+  if (!groups.length) groups.push({ key: 'all', label: '全部', all: true, extensions: [] })
+  const groupOf = key => groups.find(g => g.key === key) || groups[0]
+  const extOf = name => String(name || '').split('.').pop().toLowerCase()
+  const matchGroup = (name, group) => {
+    if (!group || group.all) return true
+    const ext = extOf(name)
+    const exts = Array.isArray(group.extensions) ? group.extensions : []
+    if (exts.length) return exts.some(x => String(x).toLowerCase() === ext)
+    return !!group.fallback
+  }
+  const matchChild = (name, group, child) => {
+    if (!child) return true
+    const ext = extOf(name)
+    const exts = Array.isArray(child.extensions) ? child.extensions : []
+    return exts.some(x => String(x).toLowerCase() === ext)
+  }
+  const matchedFiles = () => {
+    const group = groupOf(typeKey)
+    const child = (group.children || []).find(c => c.key === childKey)
+    return (entries || []).filter(e => e.type === 'file' && matchGroup(e.name, group) && matchChild(e.name, group, child))
+  }
+
+  function renderTypes() {
+    if (!typesEl) return
+    const group = groupOf(typeKey)
+    const main = groups.map(g =>
+      `<button class="type-chip${g.key === typeKey ? ' on' : ''}" data-pk-type="${esc(g.key)}">${esc(g.label)}</button>`).join('')
+    const children = (group.children || []).map(c =>
+      `<button class="type-chip sub${c.key === childKey ? ' on' : ''}" data-pk-child="${esc(c.key)}">${esc(c.label)}</button>`).join('')
+    const total = (entries || []).filter(e => e.type === 'file').length
+    const shown = matchedFiles().length
+    typesEl.innerHTML = `<div class="type-row">${main}</div>` +
+      (children ? `<div class="type-row sub-row">${children}</div>` : '') +
+      `<div class="type-count small">${total} 个文件${group && !group.all ? ` · 筛出 ${shown} 个` : ''}</div>`
+  }
+
+  function updateMultiBtn() {
+    if (!opts.multi) return
+    const btn = mask.querySelector('[data-pk="pickmulti"]')
+    if (btn) btn.textContent = `加入选中（${selected.size}）`
+  }
+
+  function renderList() {
+    const rows = []
+    if (entries.__parent) rows.push(`<div class="pk-item dir" data-p="${esc(entries.__parent)}" data-t="dir">⬆ 上一级</div>`)
+    for (const e of entries) {
+      if (e.type === 'dir') {
+        rows.push(`<div class="pk-item dir" data-p="${esc(e.path)}" data-t="dir">目录 · ${esc(e.name)}</div>`)
+        continue
+      }
+      if (!matchGroup(e.name, groupOf(typeKey)) || !matchChild(e.name, groupOf(typeKey), (groupOf(typeKey).children || []).find(c => c.key === childKey))) continue
+      const on = selected.has(String(e.path).toLowerCase())
+      rows.push(`<div class="pk-item ${e.type}${on ? ' sel' : ''}" data-p="${esc(e.path)}" data-t="${e.type}">文件 · ${esc(e.name)}
+        <span class="pk-size">${on ? '✓ 已选 · ' : ''}${e.size ? (e.size / 1024).toFixed(1) + ' KB' : ''}</span></div>`)
+    }
+    listEl.innerHTML = rows.join('') || '<div class="empty sm">这个目录没有匹配的文件</div>'
+    updateMultiBtn()
+  }
+
   async function load(p) {
     try {
       const r = await api('/api/fs/browse?show_all=1&path=' + encodeURIComponent(p || ''))
@@ -226,19 +326,34 @@ function openPathPicker(cb, opts = {}) {
       pathEl.textContent = current || '.'
       if (r.roots) shortcutsEl.innerHTML = r.roots.map(x =>
         `<button class="btn xs" data-p="${esc(x.path)}" title="${esc(x.note || '')}">${esc(x.label)}</button>`).join('')
-      const rows = []
-      if (r.parent) rows.push(`<div class="pk-item dir" data-p="${esc(r.parent)}" data-t="dir">⬆ 上一级</div>`)
-      for (const e of r.entries) {
-        rows.push(`<div class="pk-item ${e.type}" data-p="${esc(e.path)}" data-t="${e.type}">${e.type === 'dir' ? '目录' : '文件'} · ${esc(e.name)}
-          <span class="pk-size">${e.size ? (e.size / 1024).toFixed(1) + ' KB' : ''}</span></div>`)
-      }
-      listEl.innerHTML = rows.join('') || '<div class="empty sm">这个目录是空的</div>'
+      entries = (r.entries || []).slice()
+      entries.__parent = r.parent || ''
+      renderTypes()
+      renderList()
     } catch (err) {
+      entries = []
+      typesEl.innerHTML = ''
       listEl.innerHTML = `<div class="empty sm">${esc(err.message)}</div>`
     }
   }
+
+  typesEl && typesEl.addEventListener('click', e => {
+    const main = e.target.closest('[data-pk-type]')
+    if (main) {
+      typeKey = main.dataset.pkType
+      childKey = ''
+      renderTypes(); renderList(); return
+    }
+    const child = e.target.closest('[data-pk-child]')
+    if (child) { childKey = child.dataset.pkChild; renderTypes(); renderList() }
+  })
   mask.addEventListener('click', e => {
     if (e.target.closest('[data-pk="close"]') || e.target === mask) { close(); return }
+    if (e.target.closest('[data-pk="pickmulti"]')) {
+      if (!selected.size) return
+      const out = [...selected.values()]
+      close(); cb(opts.multi ? out : out[0]); return
+    }
     if (e.target.closest('[data-pk="pickdir"]')) {
       if (!current) return
       close(); cb(current); return
@@ -247,7 +362,16 @@ function openPathPicker(cb, opts = {}) {
     if (sc) { load(sc.dataset.p); return }
     const it = e.target.closest('.pk-item')
     if (!it) return
-    if (it.dataset.t === 'file') { close(); cb(it.dataset.p); return }
+    if (it.dataset.t === 'file') {
+      if (opts.multi) {
+        const key = String(it.dataset.p).toLowerCase()
+        if (selected.has(key)) selected.delete(key)
+        else selected.set(key, it.dataset.p)
+        renderList()
+        return
+      }
+      close(); cb(it.dataset.p); return
+    }
     load(it.dataset.p)
   })
   load(opts.path || '')
@@ -272,8 +396,8 @@ function openCollectorModal() {
     : a === 'missing' ? '<span class="badge gray">收集器无记录</span>'
     : '<span class="badge gray">无变化</span>'
   const html = `
-    <div class="hint">只读预览：<b>没有写任何文件</b>，也没有改库。确认后才写 task_colleges 的电子表状态与 events。
-      进度快照 sha256 <span class="mono small">${esc(String((p.files && p.files.progress && p.files.progress.sha256) || '').slice(0, 12))}</span>
+    <div class="hint">预览不会写任何东西；确认后才回写电子表状态。
+
       · 更新于 ${esc((p.files && p.files.progress && p.files.progress.mtime) || '')}</div>
     <div class="field"><label>对应收集器任务</label><select data-k="sync-target" id="sync-target">${options}</select>
       <div class="tip">★ 是按「任务名 + 学院重合」算出的建议，<b>需要你确认</b>；确认一次后会记在任务上，下次自动沿用。</div></div>
@@ -357,6 +481,10 @@ async function loadArchives() {
   S.ledger = l
   render()
 }
+async function loadLogs() {
+  S.logStat = await api('/api/logs/stat')
+  render()
+}
 async function loadTools() {
   const [t, r] = await Promise.all([
     api('/api/tools').catch(() => ({ items: [] })),
@@ -415,10 +543,14 @@ async function openTask(id) {
   S.closePreview = null; S.archivePreview = null
   S.closeMode = 'final'; S.closeTarget = ''; S.closeTargetQuery = ''
   S.syncPreview = null
+  S.copyCheck = null
   S.detail = (await api('/api/tasks/' + id)).item
   // 例程卡要列可选工具；只在打开例程时补拉，不增加普通任务开销
   if (S.detail && isRoutineTask(S.detail)) {
     S.tools = (await api('/api/tools').catch(() => ({ items: [] }))).items || []
+  } else if (S.detail) {
+    // 打开任务文件区时只做 dry-run：发现三处副本不一致就提示，不自动改文件
+    S.copyCheck = await api(`/api/tasks/${id}/copies/check`).catch(() => null)
   }
   render()
 }
@@ -429,7 +561,8 @@ async function openTask(id) {
 const TABS = [
   { id: 'tasks', label: '任务工作台' }, { id: 'calendar', label: '日历' },
   { id: 'archive', label: '最终归档库' }, { id: 'tools', label: '工具与链接' },
-  { id: 'data', label: '主数据' }, { id: 'conflicts', label: '核对' }, { id: 'sop', label: 'SOP / 备忘' }
+  { id: 'data', label: '主数据' }, { id: 'conflicts', label: '核对' }, { id: 'sop', label: 'SOP / 备忘' },
+  { id: 'logs', label: '运行日志' }
 ]
 
 function render() {
@@ -441,7 +574,7 @@ function render() {
   $('#nav').innerHTML = TABS.map(t =>
     `<button data-tab="${t.id}" class="${S.tab === t.id ? 'active' : ''}">${esc(t.label)}</button>`).join('')
   const views = { tasks: tasksView, calendar: calendarView, archive: archiveView,
-    tools: toolsView, data: dataView, conflicts: conflictsView, sop: sopView }
+    tools: toolsView, data: dataView, conflicts: conflictsView, sop: sopView, logs: logsView }
   $('#main').innerHTML = (views[S.tab] || tasksView)()
 }
 
@@ -450,7 +583,8 @@ function dictLabel(kind, code) {
 }
 const EVENT_ACTION = { create: '创建', delete: '删除', update: '更新', close: '结项', archive: '最终归档',
   'register-file': '登记文件', 'scan-register': '扫描登记', 'intake-task-files': '收进任务', 'bind-folder': '绑定文件夹',
-  'ensure-folder': '创建文件夹', 'reparse-due': '补解析截止', 'sync-candidates': '同步候选', 'clear-intake-trash': '清空待清理' }
+  'ensure-folder': '创建文件夹', 'reparse-due': '补解析截止', 'sync-candidates': '同步候选', 'clear-intake-trash': '清空待清理',
+  'calibrate-copies': '校准三处副本', unarchive: '恢复编辑' }
 const EVENT_FIELD = { status: '状态', close_mode: '结项出口', due_at: '截止时间', selected_for_archive: '是否归档',
   version_tag: '版本', note: '备注', folder_path: '文件夹路径', closed_at: '结项时间', created_at: '创建时间' }
 function eventActionLabel(code) { return EVENT_ACTION[code] || '其他操作' }
@@ -511,6 +645,12 @@ function tasksView() {
   const open = all.filter(t => !isArch(t) && (t.status === 'doing' || ['draft', 'planned', 'blocked', 'reviewing'].includes(t.status)))
     .sort((a, b) => (Number(b.pinned) || 0) - (Number(a.pinned) || 0)
       || String(a.due_at || '9999').localeCompare(String(b.due_at || '9999')))
+  // 待办只放流程任务和即时任务；例程按周期自动跑，单独成一个小列表，
+  // 否则每天/每周的例程会把真正要干的流程任务挤下去。
+  const openTodo = open.filter(t => !isRoutineTask(t))
+  const openRoutine = open.filter(t => isRoutineTask(t))
+    .sort((a, b) => (Number(b.pinned) || 0) - (Number(a.pinned) || 0)
+      || String(a.title || '').localeCompare(String(b.title || ''), 'zh-Hans-CN'))
   const done = all.filter(t => !isArch(t) && t.status === 'done')
     .sort((a, b) => (Number(b.pinned) || 0) - (Number(a.pinned) || 0))
   const cancelled = all.filter(t => !isArch(t) && t.status === 'cancelled')
@@ -530,7 +670,8 @@ function tasksView() {
         <h2>任务 <span><button class="btn sm" data-act="open-queue">AI 提交待办${S.queueCount ? ` · ${S.queueCount}` : ''}</button>
           <button class="btn primary sm" data-act="new-task">＋ 新建任务</button></span></h2>
         <div class="task-list-wrap">
-          ${group('待办任务', '没结项的，先干这些', open, '没有待办任务，点「＋ 新建任务」')}
+          ${group('待办任务', '流程 / 即时任务，没结项的先干这些', openTodo, '没有待办任务，点「＋ 新建任务」')}
+          ${openRoutine.length ? group('例程任务', '按天/周/月自动跑，不占待办', openRoutine, '') : ''}
           ${group('已完成任务', '还没归档；可以补文件、做检查，确认无误再归档', done, '还没有已完成任务')}
           ${cancelled.length ? group('已取消', '不做了的留着备查，直接归档或删除', cancelled, '') : ''}
         </div>
@@ -538,7 +679,7 @@ function tasksView() {
           <button class="btn sm" data-act="goto-archive">去最终归档库 →</button></div>` : ''}
       </div>
       <div class="card"><h2>风险速查</h2>
-        <div class="hint">踩过的坑记进风险库，可复制到任务当提醒；任务里的提醒能单独增删改，不再挂检查项</div>
+        <div class="hint">这个任务的坑记在这里；风险库里的条目需要时再拉进任务。</div>
         <button class="btn sm" data-act="goto-sop">打开 SOP / 备忘 →</button>
       </div>
     </div>
@@ -584,11 +725,52 @@ function routineResultCard(runs) {
   </div>`
 }
 
+function localYmd(d) {
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+}
+function ymdAdd(s, n) {
+  const d = new Date(`${s}T12:00:00`)
+  d.setDate(d.getDate() + n)
+  return localYmd(d)
+}
+function mondayOfYmd(s) {
+  const d = new Date(`${s}T12:00:00`)
+  const day = d.getDay() || 7
+  d.setDate(d.getDate() - (day - 1))
+  return localYmd(d)
+}
+function weekNoOf(s, semesterStart) {
+  const start = mondayOfYmd(String(semesterStart || ''))
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(start)) return 0
+  const a = new Date(`${start}T12:00:00`)
+  const b = new Date(`${mondayOfYmd(s)}T12:00:00`)
+  const n = Math.floor((b - a) / 86400000 / 7) + 1
+  return n > 0 ? n : 0
+}
+/** 手动归档周期：按周给最近 10 周，默认本周；选上周即把整轮归到上一个周次。 */
+function routinePeriodOptions(s) {
+  if (String(s.period_kind || '') !== 'weekly') return null
+  const today = localYmd(new Date())
+  const monday = mondayOfYmd(today)
+  const semStart = s.semester_start || (s.params && s.params.semester_start) || ''
+  return Array.from({ length: 10 }, (_, i) => {
+    const mon = ymdAdd(monday, -7 * i)
+    const fri = ymdAdd(mon, 4)
+    const wn = weekNoOf(mon, semStart)
+    const range = `${mon.slice(5).replace('-', '.')}-${fri.slice(5).replace('-', '.')}`
+    const prefix = i === 0 ? '本周 · ' : i === 1 ? '上周 · ' : ''
+    return {
+      value: i === 0 ? today : mon,
+      label: `${prefix}${wn ? `第${wn}周 ` : ''}（${range}）`
+    }
+  })
+}
+
 function routineCards(d) {
   const s = d.routine
   if (!s) {
     return `<div class="card routine-card"><h2>例程运行规则 <span class="st need">未配置</span></h2>
-      <div class="hint">例程不设截止；按天/按周/按月到点自动运行，手动例程只记录、不自动跑。每次运行会把任务里登记的文件收进长期任务文件夹下的周期子文件夹。</div>
+      <div class="hint">按天 / 周 / 月自动跑；手动例程只记录，需要时点「立即运行」。每次运行把登记的文件收进周期子文件夹。</div>
       <button class="btn sm primary" data-act="routine-edit">配置运行规则</button></div>`
   }
   const tool = (S.tools || []).find(x => x.id === s.tool_id)
@@ -617,7 +799,7 @@ function routineCards(d) {
     </div>
     <div class="row-actions">
       <button class="btn sm" data-act="routine-edit">改规则</button>
-      <button class="btn sm primary" data-act="routine-run">立即运行</button>
+      <button class="btn sm primary" data-act="routine-run" title="归档本次登记文件并复位父任务状态">运行并归档本次</button>
       ${manual ? '' : `<button class="btn sm ${s.enabled ? '' : 'primary routine-toggle-start'}" data-act="routine-toggle">${s.enabled ? '暂停例程' : '开始例程'}</button>`}
     </div>
     ${s.last_error ? `<div class="blockers">上次失败：${esc(s.last_error)}</div>` : ''}
@@ -716,7 +898,7 @@ function newsCard(d) {
   return `<div class="card">
     <h2>通讯新闻 <span class="badge ${posts.length && doneCount === posts.length ? 'ok' : 'gray'}">${posts.length ? `${doneCount}/${posts.length} 已发布` : '0 篇'}</span>
       <a class="btn sm" href="${base}" target="_blank" rel="noopener">＋ 新建稿件</a></h2>
-    <div class="hint">一个任务可以同时有通讯稿、官网通知、微信推文。编辑时最后再选落款；通讯稿要备案，通知回填链接并勾选电子备案表，推文只记链接。${phase ? `环节状态：${esc(dictLabel('phase_state', phase.state))}。` : ''}</div>
+    <div class="hint">通讯稿、官网通知、微信推文可以同时登记；落款在编辑时选。</div>
     ${posts.length ? rows : `<div class="empty">还没有稿件。点「＋ 新建稿件」开始；只有确实发了新闻的任务才需要建。</div>`}
   </div>`
 }
@@ -797,8 +979,12 @@ function detailHtml(d) {
     <div class="row-actions">
       <button class="btn sm" data-act="edit-task">编辑</button>
       ${isRoutineTask(d)
-        ? '<span class="hint">例程本身不结项；每次运行会自动把登记文件收进周期文件夹，并记录工具产出。</span>'
-        : '<button class="btn sm primary" data-act="close-task">检查并结项</button>'}
+        ? '<span class="hint">例程本身不结项；每次运行会自动把登记文件收进周期文件夹，并记录工具产出。运行成功后，父任务的环节和学院缴纳状态会复位到下一轮起点。</span>'
+        : (d.archived_at || d.archive_path)
+          ? `<span class="hint">已归档。要返工改东西：到「最终归档库」点「恢复编辑」。</span>`
+          : (d.status === 'done'
+            ? '<button class="btn sm primary" data-act="archive-preview">最终归档</button>'
+            : '<button class="btn sm primary" data-act="close-task">检查并结项</button>')}
       <button class="btn sm" data-act="backup" title="把整个 workbench.db 复制一份到 workbench/data/backups/，只留最近 30 份；出错时可用它恢复">备份数据库（整库复制）</button>
       <button class="btn sm danger" data-act="delete-task">删除</button>
     </div>
@@ -811,8 +997,8 @@ function detailHtml(d) {
   <div class="card">
     <h2>环节 <button class="btn sm" data-act="add-phase">＋ 加环节</button></h2>
     ${isInstant
-      ? `<div class="hint">即时任务默认带一个「业务对接」环节；需要报送、汇总等再加。点环节可切换状态。</div>`
-      : `<div class="hint">点环节切换「待办 → 进行中 → 已完成」；不做的环节直接 × 删除，不需要「跳过」。↑↓ 调整先后。</div>`}
+      ? `<div class="hint">即时任务默认一个「业务对接」环节；要报送、汇总就再点「＋ 加环节」。</div>`
+      : `<div class="hint">点环节切状态；↑↓ 调顺序，用不上的直接 × 删掉。</div>`}
     <div class="phase-row">${(d.phases || []).length ? d.phases.map((p, i) =>
       `<div class="phase-wrap">
         <div class="phase ${esc(p.state)}" data-act="phase-cycle" data-id="${esc(p.id)}" data-state="${esc(p.state)}"
@@ -860,7 +1046,7 @@ function gateCard(cc) {
       <span class="gr-t">${esc(r.label)}</span>
       <span class="gr-k">${esc(r.detail || '')}</span></div>`).join('')}</div>`
       : '<div class="hint">这条任务没有环节、报送口和通讯新闻，直接点「检查并结项」就行。</div>'}
-    <div class="hint">只核环节（含经费报账）/ 报送口 / 通讯新闻。环节点一下切「待办 → 进行中 → 已完成」即可放行；不做的环节直接删掉。学院矩阵和踩坑提醒只做提醒，<b>不挡结项</b>。</div>
+    <div class="hint">只核环节、报送口、通讯新闻这三样；学院矩阵和踩坑提醒不挡结项。</div>
     ${(cc.warnings || []).length ? `<div class="gate-warn">${cc.warnings.slice(0, 4).map(w => `<div>· ${esc(w.label)}</div>`).join('')}</div>` : ''}
   </div>`
 }
@@ -877,7 +1063,7 @@ function deliveryCard(d) {
   const rows = d.deliveries || []
   return `<div class="card">
     <h2>报送口 <button class="btn sm primary" data-act="add-delivery">＋ 报送口</button></h2>
-    <div class="hint">一个邮箱 / 地址一行，各自材料清单、命名规则、截止时间，逐行核销；全部核销才能结项。默认邮箱类型不再显示“email”前缀，有显示名就用显示名。截止可填模糊说法</div>
+    <div class="hint">一行一个报送口，逐个核销，全部核销才放行。截止可以直接写「下周三」这种说法。</div>
     ${rows.length ? rows.map(x => {
       const mats = jparse(x.materials_json, [])
       return `<div class="delivery ${x.state === 'cleared' ? 'cleared' : ''}">
@@ -896,15 +1082,27 @@ function deliveryCard(d) {
 }
 
 function collegesCard(d) {
-  // 按默认 6 院的顺序排（示例A→示例B→示例C→示例D→示例E→示例F），其余的排后面
-  const defs = S.collegeDefaults || []
-  const rank = n => { const i = defs.indexOf(n); return i < 0 ? 999 : i }
+  // units 表是唯一顺序源：候选接口返回的 42 个单位顺序，别名也映射到同一排位。
+  const cands = S.collegeCandidates || []
+  const orderMap = new Map()
+  const canonicalMap = new Map()
+  cands.forEach((c, i) => {
+    if (!c || !c.college) return
+    if (!orderMap.has(c.college)) orderMap.set(c.college, i)
+    canonicalMap.set(c.college, c.college)
+    for (const a of (c.aliases || [])) {
+      if (a && !orderMap.has(a)) orderMap.set(a, i)
+      if (a && !canonicalMap.has(a)) canonicalMap.set(a, c.college)
+    }
+  })
+  const rank = n => orderMap.has(n) ? orderMap.get(n) : 9999
+  const canonName = n => canonicalMap.get(n) || n
   const byRank = (a, b) => rank(a.college) - rank(b.college) || String(a.college).localeCompare(String(b.college), 'zh')
   const all = (d.colleges || []).slice().sort(byRank)
   const chosen = all.filter(c => c.selected)
   const unsel = all.filter(c => !c.selected)
-  const inTask = new Set(all.map(c => c.college))
-  const cands = (S.collegeCandidates || []).filter(c => c.kind === 'college' && !inTask.has(c.college)).sort(byRank)
+  const inTask = new Set(all.map(c => canonName(c.college)))
+  const candsMissing = cands.filter(c => !inTask.has(c.college)).sort(byRank)
   const syncedAt = all.map(c => c.electronic_synced_at).filter(Boolean).sort().pop() || ''
   const hasNotify = (d.phases || []).some(p => p.code === 'notify' || /通知/.test(p.name || ''))
   const hasE = (d.phases || []).some(p => p.code === 'collect_e' || p.code === 'collect' || /电子表/.test(p.name || ''))
@@ -922,9 +1120,9 @@ function collegesCard(d) {
     { v: 'done', t: '已通知', cls: 'ok', tip: '已经通知到' } ]
   return `<div class="card">
     <h2>学院矩阵 <span class="tg-n">${chosen.length} 个参与</span>
-      <span><button class="btn sm" data-act="sync-candidates">加载候选学院</button>
+      <span><button class="btn sm" data-act="sync-candidates">加载全部候选单位</button>
       <button class="btn sm" data-act="collector-refresh">刷新收集器</button></span></h2>
-    <div class="hint">默认 6 院；其余点下面的「＋」加入。取消「参与」＝本任务不管它，条目保留，可随时勾回。</div>
+    <div class="hint">候选单位来自联系人表的「单位」页；默认参选的已勾上，其余点「＋」加进来。</div>
     ${chosen.length ? `<div class="college-list">${chosen.map(c => `<div class="college-item">
         <label class="ci-name"><input type="checkbox" data-change="college-selected" data-id="${esc(c.id)}" checked>${esc(c.college)}</label>
         ${hasE ? `<div class="ci-line"><span class="ci-k">电子表</span>${seg(c.id, 'electronic_status', eNorm(c.electronic_status), stE)}</div>` : ''}
@@ -932,12 +1130,12 @@ function collegesCard(d) {
         ${hasNotify ? `<div class="ci-line"><span class="ci-k">通知</span>${seg(c.id, 'notify_status', nNorm(c.notify_status), stN)}</div>` : ''}
         ${c.electronic_synced_at ? `<div class="hint tiny">收集器同步 ${esc(String(c.electronic_synced_at).slice(5, 16).replace('T', ' '))}</div>` : ''}
       </div>`).join('')}</div>`
-      : `<div class="empty">还没有学院条目。${hasE || hasP || hasNotify ? '点「加载候选学院」会默认带出 6 个常用学院' : '加「电子表 / 纸质表 / 通知」环节会自动带出 6 个常用学院'}</div>`}
+      : `<div class="empty">还没有单位条目。${hasE || hasP || hasNotify ? '点「加载全部候选单位」会带出 contacts.xlsx 的 units 表里的全部候选' : '加「电子表 / 纸质表 / 通知」环节会自动带出全部候选单位'}</div>`}
     ${unsel.length ? `<div class="chip-row"><span class="chip-l">已加载但没参与：</span>${unsel.map(c =>
       `<span class="chip">${esc(c.college)}<button class="btn xs" data-act="college-enable" data-id="${esc(c.id)}" title="勾上参与">＋</button></span>`).join('')}</div>` : ''}
-    ${cands.length ? `<div class="chip-row"><span class="chip-l">还能加：</span>${cands.map(c =>
+    ${candsMissing.length ? `<div class="chip-row"><span class="chip-l">还能加：</span>${candsMissing.map(c =>
       `<span class="chip ghost">${esc(c.college)}<button class="btn xs" data-act="college-add" data-name="${esc(c.college)}" title="加进来并参与">＋</button></span>`).join('')}</div>` : ''}
-    <div class="hint tiny">状态只有两项：电子表 / 纸质表「未交 → 已交」，通知「未通知 → 已通知」。没有的环节不会显示那一行，也不需要点“无需”。${syncedAt ? ` 电子表上次同步 ${esc(String(syncedAt).slice(5, 16).replace('T', ' '))}。` : ''}</div>
+    <div class="hint tiny">点一下切「未交 / 已交」；没绑定的环节不显示。${syncedAt ? ` 电子表上次同步 ${esc(String(syncedAt).slice(5, 16).replace('T', ' '))}。` : ''}</div>
   </div>`
 }
 /**
@@ -952,10 +1150,10 @@ function memoCard(d) {
     return p ? p.name : (code || '通用')
   }
   return `<div class="card memo-card">
-    <h2>踩坑提醒 / 本任务备忘 <span class="badge gray">${pitfalls.length} 条提醒</span>
-      <button class="btn sm" data-act="pitfall-from-risk">从风险库添加</button>
-      <button class="btn sm" data-act="pitfall-new">＋ 添加提醒</button></h2>
-    <div class="hint">提醒属于本条任务，可添加、编辑、删除；删掉只影响本任务。风险库只提供可复制的来源。只提醒，<b>不挡结项</b>；下面备忘只属于本条任务。</div>
+    <h2><span class="memo-title">踩坑提醒 / 本任务备忘 <span class="badge gray">${pitfalls.length} 条提醒</span></span>
+      <span class="memo-actions"><button class="btn sm" data-act="pitfall-from-risk">从风险库添加</button>
+      <button class="btn sm" data-act="pitfall-new">＋ 添加提醒</button></span></h2>
+    <div class="hint">本任务的提醒，随手加、改、删；要复用的坑从「从风险库添加」挑。</div>
     ${pitfalls.length ? pitfalls.map(r => {
       const checks = jparse(r.prevention_check_json, [])
       return `<div class="pitfall">
@@ -1007,7 +1205,7 @@ function pitfallBody(v) {
 function chainCard(d) {
   const c = d.chain || { nodes: [], edges: [], length: 0, is_linear: true }
   return `<div class="card"><h2>任务线索 <span class="badge gray">${c.length} 节点 / ${c.edges.length} 连接</span></h2>
-    <div class="hint">结项时选「延伸到其他任务」即可持续串联；最终归档时线索会连同任务一起写进「任务总账」（不再单独生成 线索.md）</div>
+    <div class="hint">结项时可以延伸到后续任务，串成一条线。</div>
     ${c.nodes.length ? c.nodes.map(n => `<div class="chain-node" style="margin-left:${n.depth * 18}px">
       ${n.depth ? '└─ ' : ''}${esc(n.task.title)}
       <span class="badge gray">${esc(n.task.status)}</span>
@@ -1016,6 +1214,28 @@ function chainCard(d) {
     </div>`).join('') : '<div class="empty">单条任务，尚无延伸链</div>'}
     <div class="row-actions"><button class="btn sm" data-act="export-clue">导出线索 md</button></div>
   </div>`
+}
+
+function archiveConfirmCard(ap) {
+  if (!ap) return ''
+  return `<div class="archive-preview">
+    <h3>归档确认
+      <span class="badge ${ap.warnings && ap.warnings.length ? 'warn' : 'ok'}">${ap.file_count ? ap.file_count + ' 个过程文件' : '无过程文件 · 仅记总账'}</span></h3>
+    <div class="hint">过程文件目录：<span class="mono">${esc(ap.archive_path || '（无过程文件，不建目录）')}</span>
+      ｜任务总账：<span class="mono">${esc(ap.ledger_path || '任务总账.md')}</span>
+      ｜线索 ${ap.chain_length || 1} 节点
+      ｜任务文件夹里的文件会移进「任务归档」，原夹清空后移除${ap.ignored_outside && ap.ignored_outside.length ? `；另有 ${ap.ignored_outside.length} 条任务文件夹外的旧登记不进归档` : ''}</div>
+    ${(ap.warnings || []).map(w => `<div class="badge warn">${esc(w)}</div>`).join(' ')}
+    ${ap.copy_sync && ap.copy_sync.plans && ap.copy_sync.plans.length ? `<div class="hint">归档前会校准：${ap.copy_sync.plans.slice(0, 6).map(p => esc(p.source_path)).join('、')}${ap.copy_sync.plans.length > 6 ? ' …' : ''}（取最后修改的那份）</div>` : ''}
+    ${ap.copy_cleanup && ap.copy_cleanup.moved && ap.copy_cleanup.moved.length ? `<div class="hint">归档后会移入待清理的副本：${ap.copy_cleanup.moved.length} 个；仍被其他任务/收集器引用的会留在原处。</div>` : ''}
+    ${ap.copy_cleanup && ap.copy_cleanup.partial && ap.copy_cleanup.partial.length ? `<div class="hint">有 ${ap.copy_cleanup.partial.length} 个源文件被占用：会先把副本放进待清理，原件留到下次重试。</div>` : ''}
+    ${ap.internal_duplicates && ap.internal_duplicates.length ? `<div class="hint">任务文件夹内有 ${ap.internal_duplicates.length} 个同内容重复副本，会先移入 <span class="mono">_待清理/重复副本</span>，再归档保留的那一份。</div>` : ''}
+    ${ap.file_count ? `<ul>${(ap.files || []).map(f => `<li>${esc(f.original_name)} ${esc(dictLabel('file_version', f.version_tag))}</li>`).join('')}</ul>`
+      : '<div class="hint">不复制文件，把任务记录和经过写进总账。</div>'}
+    <div class="row-actions">
+      <button class="btn primary sm" data-act="archive-apply">确认归档（${ap.file_count ? '移动文件 + 记入总账' : '仅记入任务总账'}）</button>
+      <button class="btn sm" data-act="archive-cancel">取消</button>
+    </div></div>`
 }
 
 function filesCard(d) {
@@ -1035,8 +1255,8 @@ function filesCard(d) {
   const duplicateRefs = refs.filter(f => f.duplicate_of && f.folder_role !== 'receipt')
   const fileRefs = refs.filter(f => f.folder_role !== 'receipt' && !f.duplicate_of)
   const folders = d.folders || []
-  const ap = S.archivePreview
   const routineMode = isRoutineTask(d)
+  const ap = S.archivePreview
   const archived = d.archive_path || d.archived_at
   const taskFolderPath = (folders.find(f => f.exists_on_disk) || {}).folder_path
     || (d.routine && d.routine.output_root)
@@ -1065,18 +1285,20 @@ function filesCard(d) {
   const title = routineMode ? '任务文件与运行归档' : '文件与最终归档'
   return `<div class="card"><h2>${title} <span class="badge gray">${fileRefs.length} 条登记${routineMode && runRefs.length ? ` · 含 ${runRefs.length} 个工具产出` : ''}${insideRefs.length !== fileRefs.length ? ` · ${insideRefs.length} 个在任务文件夹` : ''}${duplicateRefs.length ? ` · ${duplicateRefs.length} 条同内容副本` : ''}</span></h2>
     <div class="hint">${routineMode
-      ? '例程不做「最终归档」，而是<b>运行即归档</b>：运行前把扫描稿、Excel、Word、PDF 等登记到任务里；点「运行并归档本次」后，它们会进入长期任务文件夹下按周期命名的子文件夹（按周＝日期范围+校历周次）。工具跑出来的文件也会自动列在这里，不需要再单独建归档。'
-      : '去重按 sha256。<b>登记只记引用；只有点「收进任务」才复制，原件不移动</b>。任务文件夹统一建在 <span class="mono">研究生处</span>；收进的文件直接放任务文件夹根目录，不再单列 <span class="mono">00_原稿</span>（票据仍放 <span class="mono">票据/</span>）。复制并校验 SHA-256、大小后，QQ下载 / 学院目录 / 本地图片里的原件继续保留，任务过程中随时能打开；<b>最终归档时先检查各副本，把任务主档和现存副本统一到最新修改的一版，再把多余副本移入 <span class="mono">研究生处/_待清理/</span></b>，不直接删除。需要留旧版请自己「另存为」，本流程不做版本回滚。'}</div>
+      ? '运行前把这次的材料登记进来，点「运行并归档本次」会收进长期任务下按周期命名的子文件夹；跑完自动复位到下一轮。'
+      : '登记只是记下文件在哪；点「收进任务」才复制一份到任务文件夹，原件不动。归档时以最后修改的那份为准，多余的副本挪到 <span class="mono">研究生处/_待清理/</span>，不删原文件。'}</div>
     ${folders.length ? `<div class="hint">已绑定文件夹：${folders.map(f => `<span class="mono small">${esc(f.folder_path)}</span>${f.exists_on_disk ? ' ✓' : '（未创建）'}`).join('　')}</div>` : ''}
     <div class="row-actions">
-      <button class="btn sm" data-act="scan-files">扫描学院 / 研究生处 / QQ下载 / 本地图片</button>
+      <button class="btn sm" data-act="scan-files" title="学院文件夹、研究生处、QQ下载、本地图片目录；视频按单独的体积上限">扫描文件</button>
       <label class="muted small" style="display:inline-flex;align-items:center;gap:5px;margin:0 4px">
         最近 <input type="number" id="scanDays" value="5" min="1" max="3650" step="1"
           style="width:54px;padding:3px 5px" title="只扫描这个天数内修改过的文件"> 天
       </label>
       <button class="btn sm" data-act="register-file">手动登记文件</button>
+      ${!routineMode && !archived ? '<button class="btn sm" data-act="sync-task-folder" title="你在任务文件夹里手动新建子目录、移动或改名后，用它把登记跟上磁盘现状；归档会保留子目录层级">更新任务文件</button>' : ''}
       <button class="btn sm" data-act="intake-files">收进任务</button>
       ${taskFolderPath ? `<button class="btn sm" data-act="open-file" data-path="${esc(taskFolderPath)}" data-reveal="0">打开任务文件夹</button>` : ''}
+      ${!routineMode && fileRefs.length ? '<button class="btn sm" data-act="copy-check">检查三处副本</button>' : ''}
       <button class="btn sm" data-act="intake-clean">清空待清理</button>
       ${fileRefs.some(f => f.memo_file_id) ? '<button class="btn sm" data-act="sync-memo">同步备忘副本</button>' : ''}
       ${routineMode
@@ -1087,10 +1309,20 @@ function filesCard(d) {
     ${routineMode ? `<div class="hint">${d.routine
       ? `当前周期：<span class="mono">${esc(d.routine.period_today || '—')}</span>；主文件夹：<span class="mono">${esc(d.routine.output_root || '未配置')}</span>；校历第 1 周起点：<span class="mono">${esc(d.routine.semester_start || '未设置')}</span>。`
       : '还没有配置运行规则；先点右上「配置运行规则」设置频次、主文件夹和学期第 1 周起点。'}</div>` : ''}
-    ${!routineMode && outsideRefs.length ? `<div class="hint">有 ${outsideRefs.length} 条登记不在当前任务文件夹（例如早期留在 <span class="mono">宣传发布/</span> 的同名稿），归档时不参与、不移动。</div>` : ''}
+    ${!routineMode && outsideRefs.length ? `<div class="hint">有 ${outsideRefs.length} 条登记不在任务文件夹里，归档时不动它们。</div>` : ''}
+    ${!routineMode && S.copyCheck && (S.copyCheck.moved || []).length ? `<div class="hint copy-hint">
+      有 ${S.copyCheck.moved.length} 个文件被你挪到了任务文件夹里的新位置；点「立即校准」跟随新路径。
+    </div>` : ''}
+    ${!routineMode && S.copyCheck && (S.copyCheck.missing || []).length ? `<div class="hint">${S.copyCheck.missing.length} 个登记的文件已经找不到（可能你手动删了），不会重建。</div>` : ''}
+    ${!routineMode && S.copyCheck && S.copyCheck.plans && S.copyCheck.plans.length ? `<div class="hint copy-hint">
+      <b>三处副本不一致：</b>${S.copyCheck.plans.length} 个文件在下载 / 学院目录 / 任务文件夹里的内容不同。点「立即校准」以最后修改的那份统一，旧版本放进 <span class="mono">_待清理/冲突版本</span>。
+      <button class="btn sm" data-act="copy-calibrate">立即校准</button>
+    </div>` : ''}
+    ${!routineMode && S.copyCheck && S.copyCheck.plans && !S.copyCheck.plans.length && (S.copyCheck.conflicts || []).length ? `<div class="hint">三处副本已一致；另有 ${S.copyCheck.conflicts.length} 个分歧版本已保留在待清理。</div>` : ''}
+    ${!routineMode && S.copyCheck && (S.copyCheck.errors || []).length ? `<div class="hint">副本检查有 ${S.copyCheck.errors.length} 个失败，可先关闭正在打开的文件再点「检查三处副本」重试。</div>` : ''}
     ${fileRefs.length ? `<table class="grid"><thead><tr><th>文件</th><th>来源 / 学院</th><th>版本</th><th>归档</th><th></th></tr></thead><tbody>
       ${shownRefs.map(f => `<tr>
-        <td>${esc(f.original_name)}${(!routineMode && !inTaskFolder(f)) ? ' <span class="badge gray">任务外，不归档</span>' : ''}${routineMode && f.routine_run_id ? ' <span class="badge ok">工具产出</span>' : ''}${f.memo_file_id ? ' <span class="badge ok">备忘同步</span>' : ''}<div class="mono small">${esc(String(f.file_sha256 || '').slice(0, 16))}…</div><div class="mono small" title="${esc(f.file_path)}">${esc(f.file_path)}</div>${f.source_path && f.source_path !== f.file_path ? `<div class="mono small" title="${esc(f.source_path)}">原件：${esc(f.source_path)}</div>` : ''}</td>
+        <td>${esc(f.original_name)}${(!routineMode && !inTaskFolder(f)) ? ' <span class="badge gray">任务外，不归档</span>' : ''}${routineMode && f.routine_run_id ? ' <span class="badge ok">工具产出</span>' : ''}${f.memo_file_id ? ' <span class="badge ok">备忘同步</span>' : ''}<div class="mono small" title="${esc(f.file_path)}">${esc(f.file_path)}</div>${f.source_path && f.source_path !== f.file_path ? `<div class="mono small" title="${esc(f.source_path)}">原件：${esc(f.source_path)}</div>` : ''}</td>
         <td>${esc(dictLabel('file_source', f.source))}${f.college ? ' · ' + esc(f.college) : ''}${f.routine_period_label ? `<div class="muted small">${esc(f.routine_period_label)}</div>` : ''}</td>
         <td><select class="mini" data-change="file-version" data-id="${esc(f.id)}">
           ${(S.meta.dicts.file_version || []).map(o => `<option value="${o.code}" ${o.code === f.version_tag ? 'selected' : ''}>${esc(o.label)}</option>`).join('')}
@@ -1099,26 +1331,11 @@ function filesCard(d) {
         <td><button class="btn sm danger" data-act="file-del" data-id="${esc(f.id)}">×</button></td>
       </tr>`).join('')}</tbody></table>
       ${pager}`
-      : `<div class="empty">${routineMode ? '还没有登记文件。运行前先把扫描稿、Excel、Word、PDF 等登记进来，再点「运行并归档本次」。' : '没有文件登记。这类「纯事务型」任务不用登记文件，直接点「最终归档预览」→ 确认归档即可（只记总账）。'}</div>`}
-    ${duplicateRefs.length ? `<div class="hint">另有 ${duplicateRefs.length} 条同内容副本（不同来源路径），不单独展示；收进任务时只复制一份，原件保留，归档时统一校准版本后再清理副本。</div>` : ''}
+      : `<div class="empty">${routineMode ? '还没有登记文件。运行前先把这次的材料登记进来。' : '没有登记文件。纯事务型任务直接点「最终归档预览」。'}</div>`}
+    ${duplicateRefs.length ? `<div class="hint">另有 ${duplicateRefs.length} 条同内容副本（不同路径），只显示主档；归档时一起清理。</div>` : ''}
     ${receiptRefs.length ? `<div class="hint">另有 ${receiptRefs.length} 条经费报账票据，在「经费报账」卡里单独管理。</div>` : ''}
-    ${!routineMode && ap ? `<div class="archive-preview">
-      <h3>归档确认
-        <span class="badge ${ap.warnings && ap.warnings.length ? 'warn' : 'ok'}">${ap.file_count ? ap.file_count + ' 个过程文件' : '无过程文件 · 仅记总账'}</span></h3>
-      <div class="hint">过程文件目录：<span class="mono">${esc(ap.archive_path || '（无过程文件，不建目录）')}</span>
-        ｜任务总账：<span class="mono">${esc(ap.ledger_path || '任务总账.md')}</span>
-        ｜线索 ${ap.chain_length || 1} 节点
-        ｜任务文件夹内的文件归档后移动到「任务归档」，不再复制；文件移空后整夹移除${ap.ignored_outside && ap.ignored_outside.length ? `；另有 ${ap.ignored_outside.length} 条任务文件夹外旧登记不进归档` : ''}</div>
-      ${(ap.warnings || []).map(w => `<div class="badge warn">${esc(w)}</div>`).join(' ')}
-      ${ap.copy_sync && ap.copy_sync.plans && ap.copy_sync.plans.length ? `<div class="hint">归档前会校准：${ap.copy_sync.plans.slice(0, 6).map(p => esc(p.source_path)).join('、')}${ap.copy_sync.plans.length > 6 ? ' …' : ''}（以偏离登记哈希且修改时间最新的一份为准，把所有现存副本统一到该版本）</div>` : ''}
-      ${ap.copy_cleanup && ap.copy_cleanup.moved && ap.copy_cleanup.moved.length ? `<div class="hint">归档后会移入待清理的副本：${ap.copy_cleanup.moved.length} 个；仍被其他任务/收集器引用的会留在原处。</div>` : ''}
-      ${ap.file_count ? `<ul>${(ap.files || []).map(f => `<li>${esc(f.original_name)} <span class="mono small">${esc(String(f.file_sha256).slice(0, 12))}</span> ${esc(dictLabel('file_version', f.version_tag))}</li>`).join('')}</ul>`
-        : '<div class="hint">本次不复制任何文件；任务的背景、经过、环节、报送口会写进总账。</div>'}
-      <div class="row-actions">
-        <button class="btn primary sm" data-act="archive-apply">确认归档（${ap.file_count ? '移动文件 + 记入总账' : '仅记入任务总账'}）</button>
-        <button class="btn sm" data-act="archive-cancel">取消</button>
-      </div></div>` : ''}
-    ${archived ? `<div class="hint">已归档：${d.archive_path ? `<span class="mono">${esc(d.archive_path)}</span>` : '无过程文件（仅记入任务总账）'}（${esc(d.archived_at || '')}）。已归档任务的「重新归档预览」只扫描原任务文件夹，原夹已清空后显示 0 属正常，实际文件以归档目录为准。</div>` : ''}
+    ${!routineMode && ap ? archiveConfirmCard(ap) : ''}
+    ${archived ? `<div class="hint">已归档：${d.archive_path ? `<span class="mono">${esc(d.archive_path)}</span>` : '无过程文件（仅记入任务总账）'}（${esc(d.archived_at || '')}）。</div>` : ''}
   </div>`
 }
 
@@ -1137,8 +1354,8 @@ function expenseCard(d) {
     <h2>经费报账 ${phase ? `<span class="st ${stateCls}">${esc(dictLabel('phase_state', phase.state))}</span>` : '<span class="badge gray">环节已删除</span>'}
       <button class="btn sm primary" data-act="receipt-add">登记票据 / 文件夹</button>
       ${folder ? `<button class="btn sm" data-act="open-file" data-path="${esc(folder)}">打开票据文件夹</button>` : ''}</h2>
-    <div class="hint">只用来登记、保管发票和报账材料，不触发学院矩阵。所有票据统一放到 <span class="mono">${esc(folder || '任务文件夹/票据')}</span>；支持文件夹、ZIP、RAR、图片、PDF、Word、Excel 等任意格式。登记时复制到票据文件夹并复核，原件保留；归档时统一清理副本。</div>
-    ${phase ? `<div class="row-actions"><span class="hint">环节状态：</span><button class="btn xs ${stateCls}" data-act="phase-cycle" data-id="${esc(phase.id)}" data-state="${esc(phase.state)}">${esc(dictLabel('phase_state', phase.state))} · 点击切换</button><span class="hint">结项检查会核这个环节，和普通环节一样三态。</span></div>` : ''}
+    <div class="hint">票据统一放 <span class="mono">${esc(folder || '任务文件夹/票据')}</span>，登记时复制一份过去，原件不动。文件夹、压缩包、图片、PDF 都行。</div>
+    ${phase ? `<div class="row-actions"><button class="btn xs ${stateCls}" data-act="phase-cycle" data-id="${esc(phase.id)}" data-state="${esc(phase.state)}">${esc(dictLabel('phase_state', phase.state))} · 点击切换</button></div>` : ''}
     ${receipts.length ? `<div class="receipt-list">
       ${receipts.map(f => `<div class="receipt-row">
         <div class="receipt-main">
@@ -1151,6 +1368,212 @@ function expenseCard(d) {
       </div>`).join('')}</div>`
       : '<div class="empty">还没有票据。点「登记票据 / 文件夹」选择发票、报账材料文件夹或压缩包。</div>'}
   </div>`
+}
+
+/**
+ * 归档后「读线索」的摘要视图。
+ * 归档任务仍保留 phases / colleges / deliveries / news_posts 数据，
+ * 这里按“学院—环节—新媒体—文件—时间线”的顺序重新排一遍，
+ * 让人先看到当时做成了什么，再决定要不要翻琐碎的时间事件。
+ */
+function archiveClueHtml(t, ar) {
+  const phases = t.phases || []
+  const deliveries = t.deliveries || []
+  const checks = t.checks || []
+  const allColleges = t.colleges || []
+  const chosen = allColleges.filter(c => Number(c.selected) !== 0)
+  const unselected = allColleges.filter(c => Number(c.selected) === 0)
+  const news = t.news_posts || []
+  const files = (t.file_refs || []).filter(f => !f.duplicate_of)
+  const evs = (t.events || []).slice(0, 20)
+  const ch = t.chain || { nodes: [], edges: [] }
+
+  const pName = (p) => String(p.name || p.code || '')
+  const pCode = (p) => String(p.code || '').toLowerCase()
+  const isNotify = p => pCode(p) === 'notify' || /通知/.test(pName(p))
+  const isElectronic = p => pCode(p) === 'collect_e' || pCode(p) === 'collect' || /电子表|电子版|电子汇总/.test(pName(p))
+  const isPaper = p => pCode(p) === 'collect_p' || pCode(p) === 'collect' || /纸质表|纸质版|纸质汇总/.test(pName(p))
+  const isNews = p => pCode(p) === 'news' || /通讯|新闻|推文|新媒体|宣传/.test(pName(p))
+  const isSummary = p => /汇总|统计|合计/.test(pName(p))
+  const hasNotify = phases.some(isNotify)
+  const hasE = phases.some(isElectronic) || (phases.some(isSummary) && !phases.some(p => /电子|纸质/.test(pName(p))))
+  const hasP = phases.some(isPaper) || (phases.some(isSummary) && !phases.some(p => /电子|纸质/.test(pName(p))))
+  const hasNews = phases.some(isNews) || news.length > 0
+
+  const eDone = chosen.filter(c => c.electronic_status === 'done' || c.electronic_status === 'submitted').length
+  const pDone = chosen.filter(c => c.paper_status === 'done').length
+  const nDone = chosen.filter(c => c.notify_status === 'done').length
+  const missingE = hasE ? chosen.filter(c => !(c.electronic_status === 'done' || c.electronic_status === 'submitted')) : []
+  const missingP = hasP ? chosen.filter(c => c.paper_status !== 'done') : []
+  const missingN = hasNotify ? chosen.filter(c => c.notify_status !== 'done') : []
+
+  const stBadge = (v, doneText, todoText, enabled = true) => {
+    if (!enabled) return '<span class="badge gray">未设</span>'
+    return v === 'done' || v === 'submitted'
+      ? `<span class="badge ok">${esc(doneText)}</span>`
+      : `<span class="badge warn">${esc(todoText)}</span>`
+  }
+  const phaseBadge = p => {
+    const cls = p.state === 'done' ? 'ok' : (p.state === 'doing' ? 'doing' : 'need')
+    return `<span class="st ${cls}">${esc(dictLabel('phase_state', p.state) || p.state || '待办')}</span>`
+  }
+  const fmtTime = v => String(v || '').slice(0, 19).replace('T', ' ')
+  const httpUrl = u => /^https?:\/\//i.test(String(u || '').trim()) ? String(u).trim() : ''
+  const sizeText = n => n ? (n >= 1024 * 1024 ? (n / 1024 / 1024).toFixed(1) + ' MB' : Math.max(1, Math.round(n / 1024)) + ' KB') : '—'
+  const shortNames = (arr, max = 6) => arr.slice(0, max).map(c => c.college).join('、') + (arr.length > max ? ` 等 ${arr.length} 院` : '')
+  const newsWithUrl = news.filter(p => httpUrl(p.webplus_url)).length
+  const donePhases = phases.filter(p => p.state === 'done').length
+
+  const kpi = (value, label, sub = '', tone = 'ok') =>
+    `<div class="clue-kpi ${tone}"><i class="clue-dot ${tone}"></i><b>${esc(String(value))}</b><span>${esc(label)}</span>${sub ? `<em>${esc(sub)}</em>` : ''}</div>`
+  const okTone = done => done ? 'ok' : 'warn'
+  const kpis = [
+    kpi(chosen.length, '参与学院', unselected.length ? `另有 ${unselected.length} 院未参与` : '', chosen.length ? 'ok' : 'muted'),
+    kpi(phases.length ? `${donePhases}/${phases.length}` : '—', '环节完成', phases.length ? (donePhases === phases.length ? '全部完成' : `${phases.length - donePhases} 项未完成`) : '未设环节',
+      phases.length ? okTone(donePhases === phases.length) : 'muted'),
+    kpi(hasE ? `${eDone}/${chosen.length}` : '未设', '电子表', hasE ? (missingE.length ? `${missingE.length} 院未交` : '全部已交') : '',
+      hasE ? okTone(!missingE.length) : 'muted'),
+    kpi(hasP ? `${pDone}/${chosen.length}` : '未设', '纸质表', hasP ? (missingP.length ? `${missingP.length} 院未交` : '全部已交') : '',
+      hasP ? okTone(!missingP.length) : 'muted'),
+    kpi(hasNotify ? `${nDone}/${chosen.length}` : '未设', '通知', hasNotify ? (missingN.length ? `${missingN.length} 院未通知` : '全部已通知') : '',
+      hasNotify ? okTone(!missingN.length) : 'muted'),
+    kpi(hasNews ? news.length : '未设', '新媒体登记', hasNews ? `${newsWithUrl} 个发布链接` : '',
+      hasNews ? okTone(newsWithUrl > 0) : 'muted')
+  ].join('')
+
+  const collegeRows = chosen.map(c => {
+    const last = c.electronic_synced_at || c.paper_marked_at || ''
+    return `<tr>
+      <td>${esc(c.college)}</td>
+      ${hasE ? `<td>${stBadge(c.electronic_status, '已交', '未交', true)}</td>` : ''}
+      ${hasP ? `<td>${stBadge(c.paper_status, '已交', '未交', true)}</td>` : ''}
+      ${hasNotify ? `<td>${stBadge(c.notify_status, '已通知', '未通知', true)}</td>` : ''}
+      <td class="small mono">${last ? esc(fmtTime(last).slice(5, 16)) : '—'}</td>
+    </tr>`
+  }).join('')
+
+  const phaseRows = phases.map((p, i) => {
+    const bits = []
+    const gaps = []
+    if (isNotify(p) && hasNotify) {
+      bits.push(`通知 ${nDone}/${chosen.length}`)
+      if (missingN.length) gaps.push(`未通知：${shortNames(missingN, 4)}`)
+    }
+    if (isElectronic(p) || (isSummary(p) && hasE)) {
+      bits.push(`电子表 ${eDone}/${chosen.length}`)
+      if (missingE.length) gaps.push(`电子表未交：${shortNames(missingE, 4)}`)
+    }
+    if (isPaper(p) || (isSummary(p) && hasP)) {
+      bits.push(`纸质表 ${pDone}/${chosen.length}`)
+      if (missingP.length) gaps.push(`纸质表未交：${shortNames(missingP, 4)}`)
+    }
+    if (isNews(p) || (hasNews && pCode(p) === 'news')) {
+      bits.push(`登记 ${news.length} 篇`)
+      if (news.length) bits.push(`链接 ${newsWithUrl} 个`)
+    }
+    const dvs = deliveries.filter(x => x.phase_id === p.id)
+    if (dvs.length) {
+      const cleared = dvs.filter(x => x.state === 'cleared').length
+      bits.push(`报送 ${cleared}/${dvs.length} 已核销`)
+      if (cleared < dvs.length) gaps.push(`${dvs.length - cleared} 个报送口未核销`)
+    }
+    const cks = checks.filter(x => x.phase_id === p.id)
+    if (cks.length) {
+      const done = cks.filter(x => x.state === 'done').length
+      bits.push(`检查 ${done}/${cks.length} 通过`)
+      if (done < cks.length) gaps.push(`${cks.length - done} 项检查未过`)
+    }
+    if (!bits.length) bits.push(p.state === 'done' ? '环节已标记完成' : '环节未完成')
+    if (p.state !== 'done') gaps.push('环节未标记完成')
+    return `<tr>
+      <td><b>${i + 1}. ${esc(pName(p))}</b><div class="mono small">${esc(p.code || '')}</div></td>
+      <td>${phaseBadge(p)}</td>
+      <td>${bits.map(x => esc(x)).join(' · ')}${gaps.length ? `<div class="clue-gap">缺口：${esc(gaps.join('；'))}</div>` : '<div class="clue-ok">这一项齐了</div>'}</td>
+      <td class="small">${esc(p.owner || '未填')}<br><span class="hint">${esc(p.due_at ? fmtTime(p.due_at).slice(5, 16) : '无截止')}</span></td>
+    </tr>`
+  }).join('')
+
+  const collegeGapBits = []
+  if (hasE && missingE.length) collegeGapBits.push(`电子表未交：${shortNames(missingE)}`)
+  if (hasP && missingP.length) collegeGapBits.push(`纸质表未交：${shortNames(missingP)}`)
+  if (hasNotify && missingN.length) collegeGapBits.push(`未通知：${shortNames(missingN)}`)
+  if (!collegeGapBits.length && chosen.length) collegeGapBits.push('学院维度没有缺口')
+
+  const newsRows = news.map(p => {
+    const url = httpUrl(p.webplus_url)
+    const registered = p.registry_at || (() => { try { return jparse(p.registry_json || '{}', {}).registered } catch { return false } })()
+    return `<tr>
+      <td>${esc(NEWS_KIND_LABEL[p.form_type] || p.form_type || '通讯')}</td>
+      <td>${esc(p.title || '（未填标题）')}</td>
+      <td><span class="badge ${p.status === 'archived' || p.status === 'published' ? 'ok' : 'gray'}">${esc(NEWS_STATUS_LABEL[p.status] || p.status || '草稿')}</span></td>
+      <td>${url ? `<a href="${esc(url)}" target="_blank" rel="noopener" class="clue-url">${esc(url)}</a>` : '<span class="hint">未回填链接</span>'}</td>
+      <td class="small">${registered ? '已登记' : '未登记'}${p.archive_docx_path ? ' · 备案稿已生成' : ''}</td>
+    </tr>`
+  }).join('')
+
+  const FILE_VERSION_SHORT = { draft: '过程稿', final: '最终版', superseded: '被替代' }
+  const fileRows = files.slice(0, 30).map(f => {
+    const vt = String(f.version_tag || 'draft')
+    const vcls = vt === 'final' ? 'version final' : (vt === 'superseded' ? 'version superseded' : 'version')
+    return `<tr>
+    <td>${esc(f.original_name || '')}</td>
+    <td><span class="badge ${vcls}">${esc(FILE_VERSION_SHORT[vt] || dictLabel('file_version', vt) || vt || '过程稿')}</span></td>
+    <td class="small">${sizeText(Number(f.size_bytes || 0))}</td>
+    <td class="mono small">${esc(f.file_path || '')}</td>
+  </tr>`
+  }).join('')
+
+  return `
+    <div class="clue-summary">
+      <div class="hint clue-head">归档时间 ${esc(fmtTime(t.archived_at || (ar && ar.archived_at) || ''))}
+        <span class="badge ok">已归档</span>
+        <span class="badge gray">${esc(dictLabel('task_status', t.status) || t.status || '')}</span>
+        ${ar && ar.archive_path ? `<span>｜归档目录 <span class="mono">${esc(ar.archive_path)}</span></span>` : ''}</div>
+      <div class="clue-kpis">${kpis}</div>
+
+      <div class="clue-section">
+        <h3>学院参与与缴纳 <span class="badge gray">${chosen.length} 个参与</span></h3>
+        ${chosen.length ? `<table class="grid clue-table">
+          <thead><tr><th>学院</th>${hasE ? '<th>电子表</th>' : ''}${hasP ? '<th>纸质表</th>' : ''}${hasNotify ? '<th>通知</th>' : ''}<th>最近标记</th></tr></thead>
+          <tbody>${collegeRows}</tbody></table>
+          ${!hasE && !hasP && !hasNotify ? '<div class="hint">学院矩阵没有绑定电子表、纸质表或通知环节。</div>' : ''}
+          <div class="${collegeGapBits.length && collegeGapBits[0] !== '学院维度没有缺口' ? 'clue-gap' : 'clue-ok'}">${esc(collegeGapBits.join('；'))}</div>
+          ${unselected.length ? `<div class="hint">未参与：${esc(unselected.map(c => c.college).join('、'))}</div>` : ''}`
+          : '<div class="hint">这个任务没有登记学院矩阵。</div>'}
+      </div>
+
+      <div class="clue-section">
+        <h3>环节完成情况 <span class="badge gray">${donePhases}/${phases.length} 完成</span></h3>
+        ${phases.length ? `<table class="grid clue-table">
+          <thead><tr><th>环节</th><th>状态</th><th>完成情况 / 缺口</th><th>负责人 / 截止</th></tr></thead>
+          <tbody>${phaseRows}</tbody></table>` : '<div class="hint">这个任务没有登记环节。</div>'}
+      </div>
+
+      <div class="clue-section">
+        <h3>新媒体与发布链接 <span class="badge gray">${news.length} 篇</span></h3>
+        ${news.length ? `<table class="grid clue-table">
+          <thead><tr><th>类型</th><th>标题</th><th>状态</th><th>回填网址</th><th>登记 / 备案</th></tr></thead>
+          <tbody>${newsRows}</tbody></table>` : '<div class="hint">没有新媒体、通讯稿或官网通知登记。</div>'}
+      </div>
+
+      <div class="clue-section">
+        <h3>过程文件 <span class="badge gray">${files.length} 个</span></h3>
+        ${files.length ? `<table class="grid clue-table clue-files">
+          <thead><tr><th>文件</th><th>版本</th><th>大小</th><th>归档路径</th></tr></thead>
+          <tbody>${fileRows}</tbody></table>${files.length > 30 ? `<div class="hint">只显示前 30 个，完整清单见归档目录。</div>` : ''}`
+          : '<div class="hint">没有登记过程文件。</div>'}
+      </div>
+
+      ${ch.nodes.length > 1 ? `<div class="clue-section"><h3>延伸任务</h3>${ch.nodes.map(n => `<div class="chain-node" style="margin-left:${(n.depth || 0) * 18}px">${n.depth ? '└─ ' : ''}${esc(n.task.title)} <span class="badge gray">${esc(dictLabel('task_status', n.task.status) || n.task.status)}</span></div>`).join('')}</div>` : ''}
+
+      <details class="clue-details">
+        <summary>最近经过 · ${evs.length} 条时间操作线索（点击展开）</summary>
+        ${evs.length ? `<ul class="clue-events">${evs.map(ev => `<li>${esc(fmtTime(ev.at))}
+          · ${esc(eventActionLabel(ev.action))} ${ev.field ? '· ' + esc(eventFieldLabel(ev.field)) : ''}
+          ${ev.new_value ? '→ ' + esc(eventValueText(ev.field, ev.new_value).slice(0, 160)) : ''}</li>`).join('')}</ul>`
+          : '<div class="hint">没有事件记录。</div>'}
+      </details>
+    </div>`
 }
 
 function archiveView() {
@@ -1172,8 +1595,8 @@ function archiveView() {
   return `<div class="card"><h2>最终归档库
       <span><button class="btn sm" data-act="reload-archives">刷新</button>
       <button class="btn sm" data-act="rebuild-ledger">重建任务总账</button></span></h2>
-    <div class="hint">归档目录：<span class="mono">QQ_files/研究生处/任务归档/</span>（已存在的目录，直接复用）。<b>过程文件可选</b>；
-      归档时任务文件夹内的文件移动到归档目录，文件移空后任务文件夹整夹移除；每个归档任务都会写进一份统一的「任务总账」，一个任务一条记录 = 背景 + 经过 + 过程文件地址。例程任务不进这里，长期留存在「长期任务」。</div>
+    <div class="hint">归档目录：<span class="mono">QQ_files/研究生处/任务归档/</span>。<b>过程文件可选</b>；
+      任务文件夹里的文件会整体移进归档；每个任务在「任务总账」里留一条记录（背景 + 经过 + 文件位置）。例程任务不在这里，长期留在「长期任务」。</div>
     ${lg ? `<div class="hint">任务总账：<span class="mono">${esc(lg.path)}</span>
       ${lg.exists ? `<span class="badge ok">已生成</span>` : '<span class="badge gray">尚未生成（首次归档时自动写）</span>'}
       ${lg.generated_at ? `<span class="badge gray">更新 ${esc(String(lg.generated_at).slice(0, 19).replace('T', ' '))}</span>` : ''}
@@ -1191,14 +1614,15 @@ function archiveView() {
     </div>
     ${S.archives === null ? '<div class="empty">点「刷新」加载归档记录</div>'
       : (items.length ? `<table class="grid"><thead><tr><th>任务</th><th>归档目录 / 过程文件</th><th>线索</th><th>归档时间</th><th>操作</th></tr></thead><tbody>
-        ${limitedArchives.map(a => `<tr><td>${esc(a.title || a.task_id)}
+        ${limitedArchives.map(a => `<tr><td><div class="archive-task"><i class="clue-dot ok"></i><b>${esc(a.title || a.task_id)}</b></div>
           <div class="mono small">${esc(a.task_id)}</div></td>
           <td class="mono small">${a.archive_path ? esc(a.archive_path) : '<span class="badge gray">无过程文件 · 仅总账</span>'}
-            <div><span class="badge gray">${a.file_count || 0} 个文件</span></div></td>
+            <div><span class="badge ${a.file_count ? 'ok' : 'gray'}">${a.file_count || 0} 个文件</span></div></td>
           <td>${a.chain_length || 1} 节点</td><td class="mono">${esc(String(a.archived_at).slice(0, 19).replace('T', ' '))}</td>
           <td><div class="row-actions">
             <button class="btn sm" data-act="open-file" data-path="${esc(a.archive_path || '')}" data-reveal="0" ${a.archive_path ? '' : 'disabled title="无过程文件，只有总账"'}>归档目录</button>
-            <button class="btn sm" data-act="archive-clue" data-id="${esc(a.task_id)}">读线索</button>
+            <button class="btn sm" data-act="archive-clue" data-id="${esc(a.task_id)}" data-arid="${esc(a.id)}">读线索</button>
+            ${a.task_id && a.status !== 'cancelled' ? `<button class="btn sm" data-act="archive-restore" data-id="${esc(a.task_id)}" data-title="${esc(a.title || '')}">恢复编辑</button>` : ''}
           </div></td></tr>`).join('')}
         </tbody></table>
         ${shownArchives.length > archivePageSize
@@ -1233,6 +1657,7 @@ function archiveView() {
       <div class="row-actions">
         <button class="btn sm" data-act="open-file" data-path="${esc(e.archive_path || '')}" data-reveal="0" ${e.archive_path ? '' : 'disabled title="无过程文件，只有总账"'}>归档目录</button>
         <button class="btn sm" data-act="archive-clue" data-id="${esc(e.task_id)}">读线索</button>
+        ${e.task_id ? `<button class="btn sm" data-act="archive-restore" data-id="${esc(e.task_id)}" data-title="${esc(e.title || '')}">恢复编辑</button>` : ''}
       </div>
     </div>`).join('')}
   </div>` : (q ? '<div class="card"><div class="empty">总账里没有匹配的任务记录。</div></div>' : '')}`
@@ -1307,6 +1732,14 @@ function toolsView() {
   const runs = S.toolRuns || []
   const shownRuns = runs.slice(0, S.toolRunLimit)
   const taskTitle = id => (S.tasks.find(t => t.id === id) || {}).title || id || '—'
+  // 失败就写“失败”，预览就写“预览”；不要“failed · 预览”叠成一个很宽的徽标。
+  const runBadge = r => {
+    if (r.state === 'failed') return '<span class="badge err">失败</span>'
+    if (r.state === 'success') return r.dry_run
+      ? '<span class="badge gray">预览</span>'
+      : '<span class="badge ok">成功</span>'
+    return `<span class="badge gray">${esc(r.state || '—')}</span>`
+  }
   const runsMore = runs.length > S.toolRunLimit
     ? `<button class="btn sm" data-act="tool-runs-more">显示全部 ${runs.length} 条</button>`
     : (S.toolRunLimit > 5 && runs.length ? `<button class="btn sm" data-act="tool-runs-more">收起</button>` : '')
@@ -1317,7 +1750,7 @@ function toolsView() {
       : '<div class="empty">点「刷新注册表」加载工具（扫描 tools/*/manifest.json）</div>'}
   </div>
   <div class="card"><h2>外部链接 <button class="btn sm" data-act="probe-links">重新探测</button></h2>
-    <div class="hint">内嵌窗口可能拦截新标签；打不开时复制地址到系统浏览器。</div>
+    <div class="hint">打不开就把地址复制到浏览器里。</div>
     <div class="link-grid">${S.links.map(l => `<div class="link-card">
       <a href="${esc(l.url)}" target="_blank" rel="noopener">${esc(l.name)} →</a>
       <div class="u">${esc(l.url)}</div>
@@ -1333,9 +1766,9 @@ function toolsView() {
     <div class="hint">默认显示最近 5 条；「在工具页重试」会载入原参数，仍然先预览再运行。</div>
     ${shownRuns.length ? `<table class="grid"><thead><tr><th>时间</th><th>工具</th><th>状态</th><th>归属任务</th><th>产出</th><th>错误 / 日志</th><th></th></tr></thead><tbody>
       ${shownRuns.map(r => `<tr>
-        <td class="mono small">${esc(String(r.started_at || '').slice(0, 19).replace('T', ' '))}</td>
+        <td class="mono small nowrap">${esc(String(r.started_at || '').slice(0, 19).replace('T', ' '))}</td>
         <td>${esc(r.tool_id)}</td>
-        <td><span class="badge ${r.state === 'success' ? 'ok' : r.state === 'failed' ? 'err' : 'gray'}">${esc(r.state)}${r.dry_run ? ' · 预览' : ''}</span></td>
+        <td>${runBadge(r)}</td>
         <td class="small">${esc(taskTitle(r.task_id))}</td>
         <td>${esc((jparse(r.output_files_json, []) || []).length)}</td>
         <td class="small mono">${esc(r.error || r.log_path || '—')}</td>
@@ -1369,7 +1802,7 @@ function walkFilterFields(node, acc = []) {
 }
 /** 下钻用的名单 spec：条件 + 默认列 + 条件字段列（去重，最多 8 列，避免表格横到看不清） */
 function drillSpec(entityType, filters, matchState) {
-  const cols = ['biz_key', 'display_name', 'college', 'grade_band', 'status']
+  const cols = ['biz_key', 'display_name', 'college', 'grade', 'status']
   for (const c of walkFilterFields(filters)) if (!cols.includes(c)) cols.push(c)
   const spec = { kind: 'filter', entity_type: entityType, columns: cols.slice(0, 8), all: 1 }
   if (filters) spec.filters = filters
@@ -1389,7 +1822,7 @@ async function runDrill(entityType, filters, matchState, label) {
 
 /**
  * 总览自建卡片：选对象 → 逐层加条件（字段 → 该字段**现有的值**多选）→ 保存。
- * 一层＝一个 AND 条件，所以「学费=未缴 & 学年=26级 & 学院=示例D学院」这样三层也能直接点出来。
+ * 一层＝一个 AND 条件，所以「学费=未缴 & 年级=2026 & 学院=电气」这样三层也能直接点出来。
  */
 function openCardBuilder() {
   if (!S.cardDraft) S.cardDraft = { label: '', hint: '', entity_type: S.d.entityType || 'student', conds: [{ field: '', values: [] }], fields: {}, vals: {} }
@@ -1433,8 +1866,8 @@ function openCardBuilder() {
           : '<div class="u">先选字段，下面会自动列出这个字段现有的值</div>'}
       </div>`
     }).join('')
-    return `<div class="hint">一层条件＝一个「且」。示例：<span class="mono">学费 = 未缴纳</span> → <span class="mono">学年段 = 26级</span> → <span class="mono">学院 = 示例D学院</span>，三层下来就是那张精确卡。</div>
-      <div class="field"><label>卡片名称（留空自动起名）</label><input id="sc-label" value="${esc(st.label)}" placeholder="例如 26级 · 示例D · 学费未缴"></div>
+    return `<div class="hint">一层条件＝一个「且」。示例：<span class="mono">学费 = 未缴纳</span> → <span class="mono">年级 = 2026</span> → <span class="mono">学院 = 示例D学院</span>，三层下来就是那张精确卡。</div>
+      <div class="field"><label>卡片名称（留空自动起名）</label><input id="sc-label" value="${esc(st.label)}" placeholder="例如 2026 · 电气 · 学费未缴"></div>
       <div class="field"><label>统计对象</label><select id="sc-et">${Object.entries(D_TYPES).map(([k, n]) =>
         `<option value="${k}" ${k === st.entity_type ? 'selected' : ''}>${esc(n)}</option>`).join('')}</select></div>
       <div class="field"><label>条件（全部满足）</label>${rows}</div>
@@ -1665,7 +2098,7 @@ function dataView() {
       </div>
       ${chips}
     </div>
-    <div class="hint">「在结果中搜索」是层层收窄：先搜 26，再搜 车辆，再搜某个人 —— 等价于筛选，但不用给每个字段配筛选器。默认列来自字段注册表的 <span class="mono">show_by_default</span>。</div>
+    <div class="hint">「在结果中搜索」是层层收窄：先搜 26，再搜 车辆，再搜某个人。</div>
     ${d.entityType === 'account' ? renderCredentials(d.credentials) : `
     ${gapsHtml(en.gaps)}
     ${pager}
@@ -1757,7 +2190,7 @@ function conflictsView() {
 
   <div class="card">
     <h2>联系方式候选 <span class="badge gray">${esc(cG.total)}</span></h2>
-    <div class="hint">${esc(cG.action || '')}。以前「确认」只是改个状态、没有落点，现在必须指定挂给谁 —— 所以不会再有「点了确认找不到」。</div>
+    <div class="hint">${esc(cG.action || '')}。确认时要选挂给谁。</div>
     ${(cG.items || []).slice(0, 40).map(cd => `<div class="qi"><div class="qi-t">${esc(cd.candidate_type)} · ${esc(String(cd.value).slice(0, 30))}
         ${cd.suggested_entity_id ? '<span class="badge ok">已有建议对象</span>' : ''}</div>
       <div class="qi-m">${esc(cd.source_ref || cd.source_type || '')}</div>
@@ -1817,30 +2250,56 @@ function sopKindLabel(kind) {
 function libKindLabel(kind) {
   return (LIB_KINDS.find(x => x.value === kind) || {}).label || kind || '其他'
 }
-function sopFormFields(c = {}) {
-  return [
+function sopFormFields(c = {}, opts = {}) {
+  const fields = [
     { key: 'title', label: '标题', default: c.title || '', placeholder: '如：不同房型住宿费与公寓补贴' },
     { key: 'kind', label: '类型', type: 'select', default: c.kind || 'memo',
       options: SOP_KINDS },
     { key: 'summary', label: '一句话摘要', default: c.summary || '', placeholder: '可选：卡片列表里先看到这句' },
     { key: 'content', label: '内容', type: 'textarea', default: c.content || '',
-      placeholder: '可写多行。金额、口径、账号、注意事项都可以放这里。' },
+      placeholder: '可写多行。金额、口径、账号、注意事项都可以放这里。' }
+  ]
+  if (opts.withFiles !== false) {
+    fields.push({ key: 'file_paths', label: '附件（可多选）', type: 'filepaths', default: '',
+      tip: '同一个主题的 Excel、Word、PDF 可以放在同一张卡里；每个文件都会复制进备忘库。' })
+  }
+  fields.push(
     { key: 'tags', label: '标签', default: c.tags || '', placeholder: '逗号分隔，如：住宿,报销' },
     { key: 'pinned', label: '置顶', type: 'checkbox', default: !!c.pinned }
-  ]
+  )
+  return fields
 }
+/** 附件行：一行是文件名 + 编辑/移除；第二行只放能一眼看懂的状态标签。
+ *  版本号、副本来源这类信息挪进「编辑附件信息」弹窗，不再占卡片版面。 */
 function sopFileHtml(f) {
+  const name = f.display_name || '打开副本'
+  const isDir = f.file_kind === 'dir'
+  const linked = f.link_task_id ? (S.tasks || []).find(t => t.id === f.link_task_id) : null
+  const linkLabel = linked ? linked.title : (f.link_task_id ? '已关联任务' : '')
   return `<div class="sop-file-row">
-    <button class="btn sm" data-act="open-file" data-path="${esc(f.stored_path)}" data-reveal="${f.file_kind === 'dir' ? '1' : '0'}">${esc(f.display_name || '打开副本')}</button>
-    ${f.category ? `<span class="badge gray">${esc(f.category)}</span>` : ''}
-    <span class="mono small">v${esc(f.version || 1)}</span>
-    ${f.sync_mode === 'task_sync' ? '<span class="badge ok">任务同步</span>' : '<span class="badge gray">独立副本</span>'}
-    ${f.stale ? '<span class="badge warn">任务已更新，待同步</span>' : ''}
-    ${f.link_task_id ? `<button class="btn xs" data-act="open-task" data-id="${esc(f.link_task_id)}">去任务</button>` : ''}
-    ${f.stale ? `<button class="btn xs primary" data-act="sop-file-sync" data-id="${esc(f.id)}">同步</button>` : ''}
-    <button class="btn xs" data-act="sop-file-to-task" data-id="${esc(f.id)}">登记到任务</button>
-    <button class="btn xs danger" data-act="sop-file-del" data-id="${esc(f.id)}">×</button>
+    <div class="sop-file-head">
+      <button class="btn sm sop-file-open" data-act="open-file" data-path="${esc(f.stored_path)}" data-reveal="${isDir ? '1' : '0'}" title="${esc(name)}">${esc(name)}</button>
+      <span class="sop-file-tools">
+        <button class="btn xs" data-act="sop-file-edit" data-id="${esc(f.id)}" title="改名、关联任务、去任务">编辑</button>
+        <button class="btn xs danger sop-file-x" data-act="sop-file-del" data-id="${esc(f.id)}" title="从卡片上移除（备忘库副本保留）">×</button>
+      </span>
+    </div>
+    ${(f.category || linkLabel || f.stale || f.note) ? `<div class="sop-file-meta">
+      ${f.category ? `<span class="badge gray">${esc(f.category)}</span>` : ''}
+      ${linkLabel ? `<span class="badge ok" title="已关联任务：${esc(linkLabel)}">↔ ${esc(clip(linkLabel, 16))}</span>` : ''}
+      ${f.stale ? `<span class="badge warn">待同步</span><button class="btn xs primary" data-act="sop-file-sync" data-id="${esc(f.id)}">同步</button>` : ''}
+      ${f.note ? `<span class="sop-file-note" title="${esc(f.note)}">${esc(clip(f.note, 24))}</span>` : ''}
+    </div>` : ''}
   </div>`
+}
+function sopContentHtml(c) {
+  const raw = String(c.content || '')
+  if (!raw) return ''
+  const long = raw.length > 140 || raw.split(/\n/).length > 4
+  if (!long) return `<div class="sop-content">${esc(raw).replace(/\n/g, '<br>')}</div>`
+  const open = !!S.sopExpanded[c.id]
+  return `<div class="sop-content ${open ? 'open' : 'clamp'}">${esc(raw).replace(/\n/g, '<br>')}</div>
+    <button class="btn xs linkish" data-act="sop-expand" data-id="${esc(c.id)}">${open ? '收起' : '展开全文'}</button>`
 }
 function sopCardHtml(c) {
   const isDir = c.link_type === 'dir' || (!c.link_type && c.link_path && !/\.[a-z0-9]{2,6}$/i.test(c.link_path))
@@ -1849,9 +2308,9 @@ function sopCardHtml(c) {
     <div class="sop-head"><b>${esc(c.title)}</b><span class="badge gray">${esc(sopKindLabel(c.kind))}</span></div>
     ${c.pinned ? '<div class="sop-pin">置顶</div>' : ''}
     ${c.summary ? `<div class="hint">${esc(c.summary)}</div>` : ''}
-    ${c.content ? `<div class="sop-content">${esc(c.content).replace(/\n/g, '<br>')}</div>` : ''}
+    ${sopContentHtml(c)}
     ${files.length ? `<div class="sop-link">${files.map(sopFileHtml).join('')}</div>` : ''}
-    ${!files.length && c.link_path ? `<div class="sop-link"><button class="btn sm" data-act="open-file" data-path="${esc(c.link_path)}" data-reveal="${isDir ? '1' : '0'}">${isDir ? '打开文件夹' : '打开文件'}</button><span class="mono small">${esc(c.link_path)}</span><div class="hint">旧入口；可点「添加附件」把文件复制进备忘库。</div></div>` : ''}
+    ${!files.length && c.link_path ? `<div class="sop-link"><button class="btn sm" data-act="open-file" data-path="${esc(c.link_path)}" data-reveal="${isDir ? '1' : '0'}" title="${esc(c.link_path)}">打开原位置</button></div>` : ''}
     ${c.tags ? `<div class="sop-tags">${String(c.tags).split(/[,，、]/).filter(Boolean).map(t => `<span class="badge gray">${esc(t.trim())}</span>`).join('')}</div>` : ''}
     <div class="row-actions">
       <button class="btn sm" data-act="sop-file-add" data-id="${esc(c.id)}">＋ 添加附件</button>
@@ -1868,22 +2327,33 @@ function libItemMatches(item, q) {
 }
 function libItemHtml(item) {
   const files = item.files || []
-  const cur = item.current_file || files.find(f => Number(f.is_current) === 1) || files[0]
+  const currentFiles = item.current_files || files.filter(f => Number(f.is_current) === 1)
+  const cur = item.current_file || currentFiles[0] || files[0]
+  const versions = new Set(files.map(f => `v${f.version || 1}`)).size
+  const currentRows = (currentFiles.length ? currentFiles : (cur ? [cur] : [])).map(f =>
+    `<div class="sop-file-row lib-file-row">
+      <div class="sop-file-head">
+        <button class="btn xs sop-file-open" data-act="open-file" data-path="${esc(f.stored_path)}" title="${esc(f.display_name || '打开')}">${esc(f.display_name || '打开')}</button>
+        <span class="sop-file-ver">v${esc(f.version || 1)}</span>
+        <span class="badge gray">${esc(f.file_kind || '')}</span>
+      </div>
+    </div>`).join('')
   return `<div class="task-item lib-item">
     <div class="ti-t">${esc(item.title)}
       <span class="grow"></span>
       <span class="badge gray">${esc(libKindLabel(item.kind))}</span>
       ${item.year ? `<span class="badge gray">${esc(item.year)}</span>` : ''}
-      ${cur ? `<button class="btn xs" data-act="open-file" data-path="${esc(cur.stored_path)}">打开</button>` : ''}
       <button class="btn xs" data-act="lib-edit" data-id="${esc(item.id)}">编辑</button>
+      <button class="btn xs" data-act="lib-add-files" data-id="${esc(item.id)}">＋ 添加文件</button>
       <button class="btn xs" data-act="lib-add-version" data-id="${esc(item.id)}">＋ 新版本</button>
       <button class="btn xs danger" data-act="lib-del" data-id="${esc(item.id)}">×</button>
     </div>
     <div class="m">
       ${item.number ? `<span>${esc(item.number)}</span>` : ''}
-      <span>${files.length} 个版本</span>
-      ${cur ? `<span>当前 v${esc(cur.version || 1)} · ${esc(cur.display_name || '')}</span>` : '<span>暂无文件</span>'}
+      <span>${files.length} 个文件 · ${versions} 个版本</span>
+      ${currentFiles.length > 1 ? `<span>当前同版 ${currentFiles.length} 个</span>` : cur ? `<span>当前 v${esc(cur.version || 1)}</span>` : '<span>暂无文件</span>'}
     </div>
+    ${currentRows ? `<div class="sop-link lib-files">${currentRows}</div>` : ''}
     ${item.tags ? `<div class="sop-tags">${String(item.tags).split(/[,，、]/).filter(Boolean).map(t => `<span class="badge gray">${esc(t.trim())}</span>`).join('')}</div>` : ''}
     ${item.summary ? `<div class="hint">${esc(item.summary)}</div>` : ''}
   </div>`
@@ -1916,7 +2386,7 @@ function libraryView() {
   return `<div class="card sop-panel">
     <h2>通知 / 模板库 <span class="badge gray">${all.length}</span>
       <button class="btn sm primary" data-act="lib-new">＋ 登记资料</button></h2>
-    <div class="hint">不属于某条任务、但要长期查的文件放这里：复制到资料库独立目录，原文件（无任务归属时）移入待清理。通知和模板可搜索；模板每年可点「＋ 新版本」保留旧版。</div>
+    <div class="hint">不挂在任务上、但经常要翻的文件放这里。一个条目可以带多个配套文件，也可以按年度「＋ 新版本」。</div>
     <div class="sop-toolbar">
       <div class="seg">
         <button class="btn sm ${S.libraryKind === 'notice' ? 'primary' : ''}" data-act="library-kind" data-id="notice">通知 ${counts.notice}</button>
@@ -1928,30 +2398,79 @@ function libraryView() {
     <div id="lib-list">${libraryItemsHtml()}</div>
   </div>`
 }
+function sopCardMatches(c, q) {
+  if (!q) return true
+  const hay = [c.title, c.summary, c.content, c.tags, sopKindLabel(c.kind),
+    ...(c.files || []).flatMap(f => [f.display_name, f.category, f.note])].join(' ').toLowerCase()
+  return hay.includes(q.toLowerCase())
+}
+/** 只重渲染卡片区，输入框不失焦（和资料库搜索同一套做法） */
+function sopCardsHtml() {
+  const q = String(S.sopQuery || '').trim()
+  const all = S.sopCards || []
+  if (!all.length) return '<div class="empty">还没有备忘卡</div>'
+  const hit = all.filter(c => sopCardMatches(c, q))
+  if (!hit.length) return `<div class="empty">没有匹配「${esc(q)}」的备忘卡；标题、正文、标签、附件名都能搜</div>`
+  return `<div class="sop-grid">${hit.map(sopCardHtml).join('')}</div>`
+}
 function sopView() {
   const cards = S.sopCards || []
+  const q = String(S.sopQuery || '').trim()
+  const hitCount = cards.filter(c => sopCardMatches(c, q)).length
   return `${libraryView()}
   <div class="card sop-panel">
-    <h2>SOP / 备忘卡 <span class="badge gray">${cards.length}</span>
+    <h2><span class="sop-h2-left">SOP / 备忘卡 <span class="badge gray">${cards.length}</span></span>
+      <input id="sop-search" class="dq sop-search" value="${esc(S.sopQuery)}" placeholder="搜索标题 / 正文 / 标签 / 附件名">
+      <span class="badge sop-hit ${q && hitCount < cards.length ? 'warn' : 'gray'}" id="sop-hit">${q ? `命中 ${hitCount}/${cards.length}` : `${cards.length} 张`}</span>
       <button class="btn sm primary" data-act="sop-new">＋ 新建备忘卡</button></h2>
-    <div class="hint">放经常要查、但不适合归档的零散内容：住宿费与补贴、走读名单、照片证据、报销账号。带附件的卡会把文件复制进备忘库；无任务归属时源文件移入 _待清理，有任务归属的随任务归档清理，备忘副本保留。</div>
-    ${cards.length ? `<div class="sop-grid">${cards.map(sopCardHtml).join('')}</div>` : '<div class="empty">还没有备忘卡</div>'}
+    <div class="hint">经常要查的零散信息放这儿，比如住宿费标准、走读名单、报销账号。附件可以改名、关联任务。</div>
+    <div id="sop-grid-box">${sopCardsHtml()}</div>
   </div>
   <div class="card">
     <h2>踩坑提醒（风险库） <span class="badge gray">${S.risks.length}</span>
       <button class="btn sm" data-act="risk-new">＋ 记一个坑</button></h2>
-    <div class="hint">风险库是「坑的来源库」：新建任务时会按环节复制一份到任务里，之后任务里的提醒可独立增删改；这里改/删不影响已复制的任务副本。</div>
+    <div class="hint">存下来复用的坑。默认不会自动进新任务，除非条目勾了「自动加入同类环节」；平时在任务里点「从风险库添加」，可以按关键词搜。</div>
     ${S.risks.length ? S.risks.map(r => {
       const checks = jparse(r.prevention_check_json, [])
+      const kws = String(r.keywords || '').split(/[,，、\s]+/).filter(Boolean)
       return `<div class="task-item">
       <div class="t">${esc(r.title)} <span class="grow"></span>
         <button class="btn xs" data-act="risk-edit" data-id="${esc(r.id)}">编辑</button>
         <button class="btn xs danger" data-act="risk-del" data-id="${esc(r.id)}">删除</button></div>
-      <div class="m"><span>${esc(r.phase_code || '通用')}</span><span>出现 ${r.hit_count} 次</span></div>
+      <div class="m"><span>${esc(r.phase_code || '通用')}</span><span>出现 ${r.hit_count} 次</span>
+        ${r.auto_add ? '<span class="badge ok">自动加入新任务</span>' : '<span class="badge gray">不自动加入</span>'}</div>
+      ${kws.length ? `<div class="sop-tags risk-kw">${kws.map(k => `<span class="badge gray">#${esc(k)}</span>`).join('')}</div>` : ''}
       ${r.symptom ? `<div class="hint">现象：${esc(r.symptom)}</div>` : ''}
       ${r.root_cause ? `<div class="hint">根因：${esc(r.root_cause)}</div>` : ''}
       ${checks.length ? `<div class="hint">防错要点：${checks.map(x => esc(typeof x === 'string' ? x : (x.label || x.name || ''))).filter(Boolean).join('；')}</div>` : ''}
     </div>` }).join('') : '<div class="empty">风险库还是空的；记一个坑，后面有对应环节的任务会自动看到。</div>'}
+  </div>`
+}
+/** W20：运行日志页。只统计三类日志目录，清理一律走 /api/logs/clean。 */
+function logsView() {
+  const st = S.logStat
+  const size = b => (b >= 1048576 ? (b / 1048576).toFixed(1) + ' MB' : Math.round(b / 1024) + ' KB')
+  const keep = Number(S.logKeepDays || 7)
+  return `<div class="card">
+    <h2>运行日志 <span class="badge gray">${st ? size(st.total) : '未统计'}</span>
+      <span><button class="btn sm" data-act="logs-stat">重新统计</button>
+      <button class="btn sm danger" data-act="logs-clean" data-id="all">全部清理</button></span></h2>
+    <div class="hint">日志只在本机。按保留天数清理；正在写的文件清空内容但继续记。</div>
+    <div class="sop-toolbar">
+      <label class="inline-label">保留</label>
+      <select id="log-keep" class="dq" style="min-width:200px">
+        <option value="7" ${keep === 7 ? 'selected' : ''}>最近 7 天</option>
+        <option value="30" ${keep === 30 ? 'selected' : ''}>最近 30 天</option>
+        <option value="0" ${keep === 0 ? 'selected' : ''}>全部清掉（含今天的）</option>
+      </select>
+      <span class="hint" style="margin:0">只清运行记录，不动任务和文件。</span>
+    </div>
+    ${st ? `<div class="log-list">${st.items.map(x => `<div class="log-row">
+        <div class="log-main"><b>${esc(x.label)}</b>
+          <span class="mono small">${esc(x.dir)}</span></div>
+        <div class="log-meta"><span>${x.files} 个文件</span><span>${size(x.bytes)}</span></div>
+        <button class="btn xs" data-act="logs-clean" data-id="${esc(x.scope)}">清理</button>
+      </div>`).join('')}</div>` : '<div class="empty">点「重新统计」读取各日志目录体积</div>'}
   </div>`
 }
 // ---------------------------------------------------------------------------
@@ -2031,6 +2550,8 @@ function calendarView() {
   const months = calMonthKeys(c)
   const flat = Object.entries(c.days || {}).sort((a, b) => a[0].localeCompare(b[0]))
   return `<div class="card"><h2>日历 <span><button class="btn sm" data-act="cal-reload">刷新</button>
+      <button class="btn sm" data-act="cal-week-export">导出本周速览</button>
+      <button class="btn sm" data-act="cal-open-week-folder">打开速览文件夹</button>
       <button class="btn sm" data-act="reparse-due">补解析截止</button></span></h2>
     <div class="cal-toolbar">
       <label>周期 <select class="mini" data-change="cal-range">${opts}</select></label>
@@ -2291,34 +2812,9 @@ const A = {
     const d = await api('/api/tasks/' + id)
     const t = d.item
     if (!t) { toast('任务不存在', 'err'); return }
-    const ch = t.chain || { nodes: [], edges: [] }
-    const files = (t.file_refs || []).filter(f => !f.duplicate_of)
-    const evs = (t.events || []).slice(0, 12)
-    const archives = t.archives || []
-    const html = `
-      <div class="hint">${esc(t.title)}　<span class="mono">${esc(t.id)}</span>
-        ｜状态 ${esc(dictLabel('task_status', t.status) || t.status)}
-        ｜归档 ${esc(String(t.archived_at || '').slice(0, 19).replace('T', ' '))}</div>
-      <h3>任务线索</h3>
-      ${ch.nodes.length ? ch.nodes.map(n => `<div class="chain-node" style="margin-left:${(n.depth || 0) * 18}px">
-        ${n.depth ? '└─ ' : ''}${esc(n.task.title)}
-        <span class="badge gray">${esc(dictLabel('task_status', n.task.status) || n.task.status)}</span>
-      </div>`).join('') : '<div class="empty">单条任务，没有前后延伸。</div>'}
-      <h3>过程文件</h3>
-      ${files.length ? `<ul>${files.map(f => `<li>${esc(f.original_name)}
-        <span class="badge gray">${esc(dictLabel('file_version', f.version_tag) || f.version_tag)}</span>
-        <div class="mono small">${esc(f.file_path)}</div></li>`).join('')}</ul>`
-        : '<div class="hint">没有登记过程文件。</div>'}
-      <h3>归档记录</h3>
-      ${archives.length ? archives.map(a => `<div class="hint">${esc(String(a.archived_at || '').slice(0, 19).replace('T', ' '))}
-        ｜${a.archive_path ? esc(a.archive_path) : '无过程文件，仅总账'}
-        ｜${a.file_count || 0} 个文件</div>`).join('') : '<div class="hint">尚未归档。</div>'}
-      <h3>最近经过</h3>
-      ${evs.length ? `<ul>${evs.map(ev => `<li>${esc(String(ev.at || '').slice(0, 19).replace('T', ' '))}
-        · ${esc(eventActionLabel(ev.action))} ${ev.field ? '· ' + esc(eventFieldLabel(ev.field)) : ''}
-        ${ev.new_value ? '→ ' + esc(eventValueText(ev.field, ev.new_value).slice(0, 120)) : ''}</li>`).join('')}</ul>`
-        : '<div class="hint">没有事件记录。</div>'}`
-    openCustomModal('任务线索 · ' + t.title, html, [])
+    const archiveId = el && el.dataset ? el.dataset.arid : ''
+    const ar = archiveId ? (t.archives || []).find(a => a.id === archiveId) : (t.archives || [])[0]
+    openCustomModal('任务归档摘要 · ' + t.title, archiveClueHtml(t, ar), [])
   },
   // M5c：历史任务只存了截止原话、没解析出日期的，一键补解析（只填空值，不覆盖）
   'reparse-due': async () => {
@@ -2435,7 +2931,7 @@ const A = {
     })
   },
   'delete-task': async () => {
-    if (!confirm('删除该任务及其环节/报送口/学院/文件登记？磁盘文件与文件夹不会删除，events 会保留。')) return
+    if (!confirm('删除该任务及其环节/报送口/学院/文件登记？磁盘上的文件和文件夹不删，操作记录保留。')) return
     await api('/api/tasks/' + S.current, { method: 'DELETE', body: {}, apply: true })
     S.current = null; S.detail = null; S.closePreview = null; S.archivePreview = null
     await staleCalendar()
@@ -2521,15 +3017,38 @@ const A = {
       await refresh(); toast(freq === 'manual' ? '已保存为手动例程，不会自动运行' : '例程规则已保存', 'ok')
     })
   },
-  'routine-run': async () => {
+  'routine-run': () => {
     const s = S.detail.routine
     if (!s) { toast('先配置例程运行规则', 'err'); return }
-    if (!confirm(`立即运行「${S.detail.title}」今天的运行？${s.tool_id ? '会调用工具并登记产出；' : ''}当前登记的文件会归入「${s.period_today || '本次周期'}」文件夹。同一天可重复运行，仍归入同一周期文件夹。`)) return
-    const r = await api('/api/routines/' + S.current + '/run', { method: 'POST', apply: true,
-      body: { run_date: new Date().toLocaleDateString('sv-SE') } })
-    await refresh()
-    const cleaned = Number((r.input_cleanup && r.input_cleanup.moved) ? r.input_cleanup.moved.length : 0)
-    toast(r.skipped ? '本次运行被跳过（自动任务当天已成功）；手动运行可再次执行' : `已完成运行：归档登记文件 ${Number(r.input_count || 0)} 个${cleaned ? `，${cleaned} 个源副本移入待清理` : ''}，工具${r.state === 'failed' ? '失败' : '完成'}`, r.skipped || r.state === 'failed' ? 'warn' : 'ok')
+    const opts = routinePeriodOptions(s)
+    const fields = opts ? [{
+      key: 'run_date', label: '本次归档周期', type: 'select', default: opts[0].value,
+      options: opts,
+      tip: '默认本周。周一、周二补归档上一个周次时选“上周”，周期文件夹名、校历周次和统计日都会按所选周次走。'
+    }] : [{
+      key: 'run_date', label: '本次归档日期', type: 'date', default: localYmd(new Date()),
+      tip: `当前周期是「${s.period_today || '—'}」。补归档上一个周期时，选那个周期内的日期。`
+    }]
+    fields.push({
+      key: '_after', label: '运行后会自动做两件事', type: 'static',
+      default: '归档登记文件并把外部源文件收进待清理；成功后把环节、学院缴纳状态、报送口复位，迎接下一轮。'
+    })
+    openForm('运行并归档本次', fields, async v => {
+      const runDate = String(v.run_date || '')
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(runDate)) { toast('归档周期日期不正确', 'err'); return }
+      const r = await api('/api/routines/' + S.current + '/run', { method: 'POST', apply: true,
+        body: { run_date: runDate } })
+      await refresh()
+      const cleaned = Number((r.input_cleanup && r.input_cleanup.moved) ? r.input_cleanup.moved.length : 0)
+      const partial = Number((r.input_cleanup && r.input_cleanup.partial) ? r.input_cleanup.partial.length : 0)
+      const reset = r.cycle_reset
+      const resetText = reset
+        ? `；环节 ${Number(reset.phases || 0)} 个、学院 ${Number(reset.colleges || 0)} 个已复位`
+        : ''
+      toast(r.skipped ? '本次运行被跳过（自动任务当天已成功）；手动运行可再次执行'
+        : `已归档到「${r.period_label || r.run_date}」：登记文件 ${Number(r.input_count || 0)} 个${cleaned ? `，${cleaned} 个源文件移入待清理` : ''}${partial ? `，${partial} 个仅复制（原件被占用）` : ''}${resetText}，工具${r.state === 'failed' ? '失败' : '完成'}`,
+        r.skipped || r.state === 'failed' ? 'warn' : 'ok')
+    })
   },
   'routine-toggle': async () => {
     const s = S.detail.routine
@@ -2563,6 +3082,23 @@ const A = {
 
   'open-queue': () => openQueueModal(),
   'cal-reload': () => loadCalendar(),
+  'cal-week-export': async () => {
+    const r = await api('/api/calendar/week-export', { method: 'POST', body: {}, apply: true })
+    const copyOk = await copyText(r.content)
+    toast(`已导出 ${r.path}${copyOk ? '，内容已复制到剪贴板' : ''}`, 'ok')
+    await loadCalendar()
+  },
+  'cal-open-week-folder': async () => {
+    const p = 'export/周速览'
+    try {
+      await api('/api/files/open', { method: 'POST', body: { path: p, reveal: false } })
+    } catch (e) {
+      // 第一次还没导出过：先生成一份本周速览，再打开文件夹，避免按钮点了没反应。
+      await api('/api/calendar/week-export', { method: 'POST', body: {}, apply: true })
+      await api('/api/files/open', { method: 'POST', body: { path: p, reveal: false } })
+    }
+    toast('已打开本周速览文件夹', 'ok')
+  },
 
   'add-phase': () => {
     const cat = (S.meta.phase_catalog || {}).phases || []
@@ -2644,7 +3180,7 @@ const A = {
 
   'sync-candidates': async () => {
     const r = await api(`/api/tasks/${S.current}/colleges/sync-candidates`, { method: 'POST', body: {}, apply: true })
-    await refresh(); toast(`新增 ${r.added} 个候选，其中 ${r.selected} 个已默认参与`, 'ok')
+    await refresh(); toast(`新增 ${r.added} 个候选单位，其中 ${r.selected} 个默认参与`, 'ok')
   },
   'college-state': async (el, id) => {
     const field = el.dataset.field, value = el.dataset.value
@@ -2680,13 +3216,16 @@ const A = {
   },
   'goto-archive': () => { S.tab = 'archive'; loadArchives().catch(err => toast(err.message, 'err')); render() },
   'archive-more': () => { S.archiveLimit = S.archiveLimit > 10 ? 10 : 9999; render() },
-  'archive-page': (el, page) => {
-    const n = Number(page || 1)
+  'archive-page': (el, id) => {
+    // 分页按钮把页码放在 data-page；事件分发只传 data-id，故这里两种都认。
+    const raw = (el && el.dataset && (el.dataset.page || el.dataset.id)) || id || 1
+    const n = Number(raw)
     S.archivePage = Number.isFinite(n) && n > 0 ? n : 1
     render()
   },
-  'file-page': (el, page) => {
-    const n = Number(page || 1)
+  'file-page': (el, id) => {
+    const raw = (el && el.dataset && (el.dataset.page || el.dataset.id)) || id || 1
+    const n = Number(raw)
     S.filePage = Number.isFinite(n) && n > 0 ? n : 1
     render()
   },
@@ -2704,8 +3243,9 @@ const A = {
     const p = el && el.dataset ? el.dataset.path : ''
     if (!p) { toast('没有文件路径', 'err'); return }
     const reveal = !!(el.dataset && el.dataset.reveal === '1')
-    await api('/api/files/open', { method: 'POST', body: { path: p, reveal } })
-    toast(reveal ? '已打开所在文件夹' : '已打开文件', 'ok')
+    const r = await api('/api/files/open', { method: 'POST', body: { path: p, reveal } })
+    toast(r && r.mode === 'activated' ? '已切到已打开的窗口'
+      : (reveal ? '已打开所在文件夹' : '已打开'), 'ok')
   },
   'save-task-memo': async () => {
     const el = document.querySelector('#task-memo')
@@ -2740,21 +3280,56 @@ const A = {
     await refresh(); toast('已删除本任务提醒', 'ok')
   },
   'pitfall-from-risk': () => {
-    const opts = ((S.detail && S.detail.risk_options) || [])
-    if (!opts.length) { toast('当前环节的风险库里还没有可添加的条目', 'warn'); return }
-    openForm('从风险库添加提醒', [
-      { key: 'risk_id', label: '选择风险条目', type: 'select', default: opts[0].id,
-        options: opts.map(r => ({ value: r.id, label: `${r.title}（${r.phase_code || '通用'}）` })) },
-      { key: 'copy_note', label: '复制到本任务后仍可独立编辑、删除', type: 'static', default: '原风险库条目不变；本任务这份是副本。' }
-    ], async v => {
-      const r = opts.find(x => x.id === v.risk_id)
-      if (!r) return false
-      await api('/api/tasks/' + S.current + '/pitfalls', { method: 'POST', body: {
-        title: r.title, phase_code: r.phase_code || '', symptom: r.symptom || '',
-        root_cause: r.root_cause || '', prevention_check_json: jparse(r.prevention_check_json, []),
-        source_risk_id: r.id
-      }, apply: true })
-      await refresh(); toast('已加入本任务（风险库原条目未改）', 'ok')
+    const rel = ((S.detail && S.detail.risk_options) || [])
+    const all = ((S.detail && S.detail.risk_library) || [])
+    // 关键词要能跨环节搜到，所以优先用整库；整库为空时退回本环节候选
+    const pool = all.length ? all : rel
+    if (!pool.length) { toast('风险库还是空的；先在「SOP / 备忘」里记一个坑', 'warn'); return }
+    const relIds = new Set(rel.map(r => r.id))
+    const rows = pool.map(r => {
+      const kws = String(r.keywords || '').split(/[,，、\s]+/).filter(Boolean)
+      const checks = jparse(r.prevention_check_json, []).map(x => typeof x === 'string' ? x : (x.label || x.name || ''))
+      const hay = [r.title, r.symptom, r.root_cause, r.keywords, r.phase_code, ...checks].join(' ').toLowerCase()
+      return `<label class="risk-pick" data-hay="${esc(hay)}">
+        <input type="checkbox" data-rpick="${esc(r.id)}">
+        <span class="rp-main">
+          <span class="rp-title">${esc(r.title)}</span>
+          <span class="rp-meta">${esc(r.phase_code || '通用')}${relIds.has(r.id) ? ' · 本环节' : ''}${kws.length ? ' · ' + kws.map(k => '#' + k).join(' ') : ''}</span>
+          ${r.symptom ? `<span class="rp-sub">${esc(clip(r.symptom, 70))}</span>` : ''}
+        </span>
+      </label>`
+    }).join('')
+    S.riskPickQuery = ''
+    openCustomModal('从风险库添加提醒', `
+      <div class="sop-toolbar">
+        <input id="risk-q" class="dq" value="" placeholder="搜关键词 / 标题 / 现象（如：三助一辅、医保退费）">
+        <span class="badge gray" id="risk-pick-count">共 ${pool.length} 条</span>
+        <button class="btn sm" data-mact="all">勾选当前匹配</button>
+      </div>
+      <div class="risk-pick-list" id="risk-list">${rows}</div>
+      <div class="empty sm hidden" id="risk-pick-empty">没有匹配的风险条目</div>
+      <div class="hint">加进来的是副本，改动只影响本任务。</div>
+      <div class="row-actions"><button class="btn sm primary" data-mact="add">加入选中的条目</button></div>`, {
+      all: () => {
+        for (const row of document.querySelectorAll('#risk-list .risk-pick:not(.hidden)')) {
+          const cb = row.querySelector('input[data-rpick]')
+          if (cb) cb.checked = true
+        }
+      },
+      add: async () => {
+        const ids = [...document.querySelectorAll('#risk-list input[data-rpick]:checked')].map(x => x.dataset.rpick)
+        if (!ids.length) { toast('先勾要加入的条目', 'warn'); return }
+        const picked = ids.map(id => pool.find(r => r.id === id)).filter(Boolean)
+        for (const r of picked) {
+          await api('/api/tasks/' + S.current + '/pitfalls', { method: 'POST', body: {
+            title: r.title, phase_code: r.phase_code || '', symptom: r.symptom || '',
+            root_cause: r.root_cause || '', prevention_check_json: jparse(r.prevention_check_json, []),
+            source_risk_id: r.id
+          }, apply: true })
+        }
+        closeModal()
+        await refresh(); toast(`已加入 ${picked.length} 条提醒（风险库原条目未改）`, 'ok')
+      }
     })
   },
 
@@ -2784,9 +3359,21 @@ const A = {
     const body = { sources: ['college', 'task', 'download', 'pictures'], days }
     const d0 = await api(`/api/tasks/${S.current}/folders/scan`, { method: 'POST', body })
     const s = d0.summary
-    if (!confirm(`扫描结果：候选 ${s.candidates} 条（同内容副本 ${s.duplicates} 条）、过滤 ${s.filtered} 条。\n时间范围：最近 ${s.window_days || days} 天；来源：学院文件夹、研究生处、QQ_download、本地图片。\n关键词：${s.keywords.join(', ') || '（未填，图片只收明确扫描件）'}\n\n确认登记这些文件？（只登记，不移动原文件）`)) return
+    if (!confirm(`扫描结果：候选 ${s.candidates} 条（同内容副本 ${s.duplicates} 条）、过滤 ${s.filtered} 条${s.too_large ? `（其中 ${s.too_large} 个太大）` : ''}、跳过手动取消 ${s.ignored || 0} 条。\n时间范围：最近 ${s.window_days || days} 天；来源：学院文件夹、研究生处、QQ_download、本地图片和视频。${s.video ? `\n其中视频 ${s.video} 个。` : ''}\n关键词：${s.keywords.join(', ') || '（未填，图片和视频只收文件名带「扫描」的）'}\n\n确认登记这些文件？（只登记，不动原文件）`)) return
     const r = await api(`/api/tasks/${S.current}/folders/scan`, { method: 'POST', body, apply: true })
-    await refresh(); toast(`登记 ${r.registered} 条：主文件 ${r.canonical} 条，同内容副本 ${r.duplicates} 条`, 'ok')
+    await refresh(); toast(`登记 ${r.registered} 条：主文件 ${r.canonical} 条，同内容副本 ${r.duplicates} 条${r.summary && r.summary.ignored ? `，跳过手动取消 ${r.summary.ignored} 条` : ''}`, 'ok')
+  },
+  'sync-task-folder': async () => {
+    const d0 = await api(`/api/tasks/${S.current}/files/sync-folder`, { method: 'POST', body: {} })
+    const s = d0.summary || {}
+    if (!(s.added || s.moved || s.updated)) {
+      toast(`任务文件夹已同步：${s.scanned || 0} 个文件，没有新增或路径变化${s.missing ? `，${s.missing} 个登记文件已缺失（归档时跳过）` : ''}`, 'ok')
+      return
+    }
+    if (!confirm(`任务文件夹现状：扫描 ${s.scanned || 0} 个文件。\n新增登记 ${s.added || 0} 个，路径跟随 ${s.moved || 0} 个，内容更新 ${s.updated || 0} 个，缺失 ${s.missing || 0} 个。\n\n确认更新登记？（只改登记，不动磁盘文件；归档会保留你手动建的子文件夹层级）`)) return
+    const r = await api(`/api/tasks/${S.current}/files/sync-folder`, { method: 'POST', body: {}, apply: true })
+    await refresh()
+    toast(`已更新任务登记：新增 ${r.added || 0}，路径跟随 ${r.moved || 0}，内容更新 ${r.updated || 0}`, 'ok')
   },
   'intake-files': async () => {
     const d0 = await api(`/api/tasks/${S.current}/folders/intake`, { method: 'POST', body: {} })
@@ -2796,7 +3383,7 @@ const A = {
     const already = plan.filter(x => x.status === 'already_copied' || x.status === 'already_in_task').length
     const bad = plan.filter(x => ['missing_source', 'hash_mismatch', 'error'].includes(x.status)).length
     if (!ready && !already) { toast('没有可处理的文件：' + plan.map(x => `${x.original_name}（${x.status}）`).join('，'), 'err'); return }
-    if (!confirm(`收进任务：${ready} 个复制到任务文件夹根目录，${already} 个已存在，${bad} 个异常。\n复制后会复核 SHA-256 和大小；原文件（含 QQ下载 / 学院目录 / 本地图片里的同内容副本）继续保留，任务过程中随时能打开。\n归档时会先校准最新版本，再把多余副本移到 研究生处/_待清理/，不会直接删除。\n确认执行？`)) return
+    if (!confirm(`收进任务：${ready} 个复制到任务文件夹根目录，${already} 个已存在，${bad} 个异常。\n原件继续保留，任务过程中随时能打开。\n归档时把多余副本移到 研究生处/_待清理/，不直接删除。\n确认执行？`)) return
     const r = await api(`/api/tasks/${S.current}/folders/intake`, { method: 'POST', body: {}, apply: true })
     await refresh()
     toast(`复制 ${r.copied || 0} 个，跳过 ${r.skipped || 0} 个${r.errors ? `，异常 ${r.errors} 个` : ''}。原件保留；归档时统一清理副本。`, r.errors ? 'warn' : 'ok')
@@ -2822,7 +3409,7 @@ const A = {
       toast(p ? `票据不可登记：${p.error || p.status}` : '没有可登记的票据', 'err'); return
     }
     const kind = p.file_kind === 'dir' ? '文件夹' : (p.file_kind || '文件')
-    if (!confirm(`登记票据：${p.original_name}（${kind}）\n复制到：${pv.dest_dir}\n${p.trash_path ? '原件移到：' + p.trash_path + '\n' : ''}\n复制后复核 SHA-256/大小，不会直接删除原件。确认执行？`)) return
+    if (!confirm(`登记票据：${p.original_name}（${kind}）\n复制到：${pv.dest_dir}\n${p.trash_path ? '原件移到：' + p.trash_path + '\n' : ''}\n确认执行？`)) return
     const r = await api(`/api/tasks/${S.current}/receipts`, { method: 'POST', body: { ...v, apply: true }, apply: true })
     await refresh()
     toast(r.duplicate ? '同内容已登记，已跳过' : `票据已登记到 ${r.receipt && r.receipt.file_path ? r.receipt.file_path : pv.dest_dir}`, r.duplicate ? '' : 'ok')
@@ -2830,7 +3417,7 @@ const A = {
   'register-file': () => openForm('登记过程文件（可浏览选择）', [
     { key: 'file_path', label: '文件', type: 'filepath', default: '',
       placeholder: 'D:/.../汇总表.xlsx 或 QQ_files/研究生处/...',
-      tip: '登记只记引用、不复制；需要把原稿收进任务时，用「收进任务」直接放到任务文件夹根目录并校验后移走原件。' },
+      tip: '登记只记下路径，不动文件；要把原件收进任务文件夹，用「收进任务」。' },
     { key: 'source', label: '来源', type: 'select', default: 'manual',
       options: (S.meta.dicts.file_source || []).map(o => ({ value: o.code, label: o.label })) },
     { key: 'source_ref', label: '来源标注（工具运行号 / 消息号）', default: '' },
@@ -2841,13 +3428,44 @@ const A = {
     const r = await api(`/api/tasks/${S.current}/files`, { method: 'POST', body: v, apply: true })
     await refresh()
     toast(r.duplicate ? '同内容已登记，已跳过'
+      : r.unignored ? '文件已重新登记：之前取消登记留下的扫描忽略已撤销，自动扫描不再跳过它'
       : (r.folder && r.folder.created ? `文件已登记；任务文件夹已建（${r.folder.folder_path}）` : '文件已登记'),
       r.duplicate ? '' : 'ok')
   }),
   'file-del': async (el, id) => {
-    if (!confirm('删除这条文件登记？（磁盘文件不会删除）')) return
-    await api('/api/file-refs/' + id, { method: 'DELETE', body: {}, apply: true })
-    await refresh(); toast('登记已删除', 'ok')
+    const d = S.detail || {}
+    const f = (d.file_refs || []).find(x => x.id === id)
+    if (!f) { toast('文件登记不存在', 'err'); return }
+    const folder = String(d.folder_path || '').replace(/\\/g, '/').replace(/\/+$/, '')
+    const filePath = String(f.file_path || '').replace(/\\/g, '/')
+    const copyInTask = String(f.folder_role || '') === 'main' ||
+      (!!folder && filePath.toLowerCase().startsWith(folder.toLowerCase() + '/'))
+    const fields = [
+      { key: 'info', label: '文件', type: 'static', default: f.original_name || filePath },
+    ]
+    if (copyInTask) {
+      fields.push({
+        key: 'delete_copy', label: '同时删除任务文件夹里的副本', type: 'checkbox', default: 1,
+        tip: '只删任务文件夹内这份副本；QQ_files 里的原文件不动。不勾选则只取消登记。'
+      })
+    }
+    fields.push({
+      key: 'ignore_note', label: '移除后', type: 'static',
+      default: '自动扫描会跳过同路径同内容的文件；需要时可随时「手动登记文件」重新登记，重新登记后恢复自动扫描。'
+    })
+    openForm('取消文件登记', fields, async (v) => {
+      const wantDelete = !!(v.delete_copy)
+      const r = await api('/api/file-refs/' + id, {
+        method: 'DELETE', body: { delete_copy: wantDelete ? 1 : 0 }, apply: true
+      })
+      await refresh()
+      const base = wantDelete && r.copy_deleted
+        ? '登记已取消，任务文件夹副本已删除'
+        : r.copy_error
+          ? `登记已取消；${r.copy_error}`
+          : '登记已取消；同路径同内容不再扫描'
+      toast(base, 'ok')
+    })
   },
   'sync-memo': async () => {
     if (!S.current) return
@@ -2857,13 +3475,48 @@ const A = {
       ? `备忘副本同步完成，${r.errors.length} 个失败：${r.errors[0].error}`
       : `备忘副本已同步：更新 ${(r.updated || []).length} 个`, r.errors && r.errors.length ? 'warn' : 'ok')
   },
+  'copy-check': async () => {
+    if (!S.current) return
+    S.copyCheck = await api(`/api/tasks/${S.current}/copies/check`).catch(e => ({ ok: false, errors: [{ error: e.message }] }))
+    render()
+    const n = (S.copyCheck.plans || []).length
+    toast(n ? `发现 ${n} 个文件的三处副本不一致` : '三处副本一致', n ? 'warn' : 'ok')
+  },
+  'copy-calibrate': async () => {
+    if (!S.current) return
+    const n = ((S.copyCheck && S.copyCheck.plans) || []).length
+    if (!confirm(`把 ${n} 个文件的三处副本统一到最新修改的一份？\n会覆盖任务文件夹主档和现存副本；分歧版本保留到 _待清理/冲突版本，不直接删除。`)) return
+    const r = await api(`/api/tasks/${S.current}/copies/calibrate`, { method: 'POST', body: {}, apply: true })
+    S.copyCheck = r
+    await openTask(S.current)
+    toast(r.errors && r.errors.length
+      ? `校准完成，${r.errors.length} 个失败：${r.errors[0].error}`
+      : `已校准 ${(r.plans || []).length} 个逻辑文件，同步 ${(r.plans || []).reduce((n, p) => n + (p.sync_paths || []).length, 0)} 处副本`, r.errors && r.errors.length ? 'warn' : 'ok')
+  },
   'archive-preview': async () => {
     const r = await api(`/api/tasks/${S.current}/archive/preview`, { method: 'GET' })
     S.archivePreview = r
     render()
+    // 归档确认卡在「文件与最终归档」卡里（页底），直接滚过去（不用平滑滚动，避免被后续重绘打断）
+    const card = document.querySelector('.archive-preview')
+    if (card) {
+      const y = card.getBoundingClientRect().top + window.scrollY - 8
+      window.scrollTo(0, Math.max(0, y))
+    }
     toast(r.warnings.length ? r.warnings[0] : `归档预览：${r.file_count} 个过程文件`, r.warnings.length ? 'warn' : 'ok')
   },
   'archive-cancel': () => { S.archivePreview = null; render() },
+  'archive-restore': async (el, id) => {
+    const title = (el && el.dataset && el.dataset.title) || ''
+    const ok = confirm(`把「${title || '这条任务'}」恢复编辑？\n\n· 归档目录里的文件搬回原任务文件夹，任务回到「进行中」\n· 任务总账撤掉这一条归档记录\n· 归档时移进「_待清理」的外部副本和备忘原件不会自动搬回，需要的话去 _待清理 里取`)
+    if (!ok) return
+    const r = await api(`/api/tasks/${id}/unarchive`, { method: 'POST', body: {}, apply: true })
+    S.archives = null; S.ledger = null
+    if (S.current === id) S.archivePreview = null
+    await refresh()
+    await loadArchives()
+    toast(r.moved_files ? `已恢复编辑：${r.moved_files} 个文件搬回任务文件夹，任务回到进行中` : '已恢复编辑：任务回到进行中', 'ok')
+  },
   'archive-apply': async () => {
     // 只提交预览里实际参与归档的任务文件夹内文件；任务文件夹外的旧登记不传，
     // 否则 UI 的勾选数与归档数量会对不上。预览后取消勾选的也尊重。
@@ -2885,8 +3538,12 @@ const A = {
     const hashNote = r.hash_changed ? `；${r.hash_changed} 个文件登记后被改过，已按当前内容归档` : ''
     const syncNote = r.copy_sync && r.copy_sync.plans && r.copy_sync.plans.length ? `；归档前校准了 ${r.copy_sync.plans.length} 个多副本` : ''
     const cleanNote = r.copy_cleanup && r.copy_cleanup.moved && r.copy_cleanup.moved.length ? `；${r.copy_cleanup.moved.length} 个副本移入待清理` : ''
+    const keptNote = r.copy_cleanup && r.copy_cleanup.partial && r.copy_cleanup.partial.length
+      ? `；${r.copy_cleanup.partial.length} 个原件被占用，已先把副本放进待清理` : ''
+    const dupNote = r.internal_duplicates && r.internal_duplicates.length
+      ? `；${r.internal_duplicates.length} 个任务内重复副本移入待清理` : ''
     toast(r.has_files
-      ? `已归档：移动 ${r.moved || 0} 个，复制 ${r.copied || 0} 个${hashNote}${syncNote}${cleanNote}；任务已记入任务总账（${r.ledger_path}）`
+      ? `已归档：移动 ${r.moved || 0} 个，复制 ${r.copied || 0} 个${hashNote}${syncNote}${cleanNote}${keptNote}${dupNote}；任务已记入任务总账（${r.ledger_path}）`
       : `无过程文件，任务已记入任务总账（${r.ledger_path}）`, 'ok')
   },
   'rebuild-ledger': async () => {
@@ -2909,7 +3566,11 @@ const A = {
     S.tab = 'tasks'; S.current = id; S.detail = null
     await refresh()
   },
-  'sop-new': () => openForm('新建备忘卡', sopFormFields(), async v => {
+  'sop-expand': (el, id) => {
+    S.sopExpanded[id] = !S.sopExpanded[id]
+    render()
+  },
+  'sop-new': () => openForm('新建备忘卡', sopFormFields(), async v => {    v.file_paths = splitPathLines(v.file_paths)
     await api('/api/sop-cards', { method: 'POST', body: v, apply: true })
     await loadRisks(); toast('备忘卡已保存', 'ok')
   }),
@@ -2917,16 +3578,16 @@ const A = {
     const c = (S.sopCards || []).find(x => x.id === id)
     if (!c) { toast('卡片不存在', 'err'); return }
     openForm('添加备忘附件', [
-      { key: 'file_path', label: '文件路径', type: 'filepath', default: '', placeholder: '选一个文件；会复制到备忘库', tip: '复制进备忘库；文件没有任务归属时，源文件移入 _待清理。' },
-      { key: 'display_name', label: '显示名（留空用文件名）', default: '' },
+      { key: 'file_paths', label: '文件（可多选）', type: 'filepaths', default: '', placeholder: '选一个或多个文件；会复制到备忘库', tip: '可一次把 Excel、Word、PDF 等都加进同一张卡。' },
       { key: 'category', label: '分类', default: '', placeholder: '如：名单 / 模板 / 通知 / 照片' },
       { key: 'note', label: '备注', default: '' }
     ], async v => {
-      if (!v.file_path) throw new Error('请选择文件')
-      await api(`/api/sop-cards/${id}/files`, { method: 'POST', body: v, apply: true })
+      const paths = splitPathLines(v.file_paths)
+      if (!paths.length) throw new Error('请选择文件')
+      await api(`/api/sop-cards/${id}/files`, { method: 'POST', body: { ...v, file_paths: paths }, apply: true })
         .then(r => {
           const moved = r && r.moved && r.moved.moved
-          toast(moved ? '附件已复制进备忘库；源文件已移入待清理' : '附件已复制进备忘库', moved ? 'ok' : '')
+          toast(`已加入 ${(r.files || []).length || paths.length} 个附件${moved ? '；源文件已移入待清理' : ''}`, moved ? 'ok' : '')
         })
       await loadRisks()
     })
@@ -2943,20 +3604,88 @@ const A = {
     await api('/api/sop-card-files/' + id, { method: 'DELETE', body: {}, apply: true })
     await loadRisks(); toast('附件已移除', 'ok')
   },
-  'sop-file-to-task': (el, id) => {
+  'sop-file-to-task': (el, id) => A['sop-file-edit'](el, id),
+  /** 附件信息弹窗：改名、分类、备注、关联任务、去任务、解除关联都收在这里，卡片上只留文件名。 */
+  'sop-file-edit': (el, id) => {
     const f = (S.sopCards || []).flatMap(c => c.files || []).find(x => x.id === id)
     if (!f) { toast('附件不存在', 'err'); return }
-    const taskOpts = (S.tasks || []).map(t => ({ value: t.id, label: `${t.title}${t.status === 'done' ? '（已完成）' : ''}` }))
-    if (!taskOpts.length) { toast('还没有任务可登记', 'err'); return }
-    openForm('从备忘登记到任务', [
-      { key: 'task_id', label: '目标任务', type: 'select', default: S.current || taskOpts[0].value, options: taskOpts },
-      { key: 'version_tag', label: '版本标记', type: 'select', default: 'draft',
-        options: [{ value: 'draft', label: '草稿' }, { value: 'final', label: '最终版' }] },
-      { key: 'note', label: '备注', default: '' },
-      { key: 'hint', label: '说明', type: 'static', default: `将复制「${f.display_name}」到任务活动文件夹，任务里修改后归档会回写备忘副本；任务归档时清理外部原件，备忘副本保留。` }
-    ], async v => {
-      await api(`/api/sop-card-files/${id}/register-task`, { method: 'POST', body: v, apply: true })
-      await loadRisks(); toast('已复制进任务；任务为主档，归档时同步备忘副本', 'ok')
+    const linkedTask = f.link_task_id ? (S.tasks || []).find(t => t.id === f.link_task_id) : null
+    const linkedName = linkedTask ? linkedTask.title : (f.link_task_id || '')
+    const taskOpts = (S.tasks || [])
+      .filter(t => !t.archived_at && t.status !== 'cancelled')
+      .map(t => `<option value="${esc(t.id)}" ${String(S.current) === String(t.id) ? 'selected' : ''}>${esc(clip(t.title, 40))}${t.status === 'done' ? '（已完成）' : ''}</option>`).join('')
+    const linkBox = f.link_task_id
+      ? `<div class="af-link">
+          <div class="af-link-ok">✔ 已关联任务：<b>${esc(linkedName)}</b></div>
+          <div class="hint tiny">v${esc(f.version || 1)} · ${f.sync_mode === 'task_sync' ? '任务为主档，归档时回写这里的副本' : '只做了绑定记录'}${f.stale ? ' · 任务侧已更新，待同步' : ''}</div>
+          <div class="row-actions">
+            <button class="btn xs primary" data-mact="goto">去任务</button>
+            ${f.stale ? '<button class="btn xs" data-mact="sync">同步任务改动</button>' : ''}
+            <button class="btn xs" data-mact="unlink">解除关联</button>
+          </div>
+        </div>`
+      : `<div class="af-link"><div class="af-link-none">未关联任务：这份只是备忘卡自己的副本。</div>
+          <div class="hint tiny">关联后任务里就有这份文件，归档时回写副本。</div></div>`
+    openCustomModal('编辑附件信息', `
+      <div class="field"><label>文件名（卡片上显示的名字）</label>
+        <input id="af-name" value="${esc(f.display_name || '')}" placeholder="如：岗位需求计划表"></div>
+      <div class="field"><label>分类</label>
+        <input id="af-cat" value="${esc(f.category || '')}" placeholder="如：名单 / 模板 / 通知"></div>
+      <div class="field"><label>备注</label>
+        <input id="af-note" value="${esc(f.note || '')}" placeholder="可选；卡片上只显示一行"></div>
+      <div class="field"><label>副本信息</label>
+        <div class="static-val">v${esc(f.version || 1)} · ${esc(f.file_kind || 'file')}${f.doc_key ? ' · ' + esc(f.doc_key) : ''}</div>
+        ${f.stored_path ? `<div class="tip mono small break">${esc(f.stored_path)}</div>` : ''}</div>
+      <div class="af-sec">任务关联</div>
+      ${linkBox}
+      ${!f.link_task_id ? `<div class="field"><label>关联到任务</label>
+          <select id="af-task"><option value="">不关联（只留在备忘卡）</option>${taskOpts}</select>
+          <div class="tip">复制一份进任务文件夹并绑定版本；任务侧改动会在归档时回写这里的副本。</div></div>
+        <div class="field"><label>版本标记</label>
+          <select id="af-ver"><option value="draft">草稿</option><option value="final">最终版</option></select></div>
+        <div class="row-actions"><button class="btn sm primary" data-mact="link">登记到任务并关联</button></div>` : ''}
+      <div class="af-foot">
+        <button class="btn sm primary" data-mact="save">保存名称与备注</button>
+        <button class="btn sm" data-mact="open">打开副本</button>
+      </div>`, {
+      save: async () => {
+        await api('/api/sop-card-files/' + f.id, { method: 'PATCH', apply: true, body: {
+          display_name: ($('#af-name') || {}).value || '',
+          category: ($('#af-cat') || {}).value || '',
+          note: ($('#af-note') || {}).value || ''
+        } })
+        await loadRisks(); toast('附件信息已保存', 'ok'); A['sop-file-edit'](null, f.id)
+      },
+      link: async () => {
+        const taskId = ($('#af-task') || {}).value || ''
+        if (!taskId) { toast('先选一个任务', 'warn'); return }
+        const r = await api(`/api/sop-card-files/${f.id}/register-task`, { method: 'POST', apply: true,
+          body: { task_id: taskId, version_tag: ($('#af-ver') || {}).value || 'draft' } })
+        if (r && r.ok === false) throw new Error(r.reason || '关联失败')
+        await loadRisks()
+        toast(r && r.duplicate ? '任务里已有同内容文件，已直接建立关联' : '已关联到任务；任务为主档，归档时同步这个副本', 'ok')
+        A['sop-file-edit'](null, f.id)
+      },
+      unlink: async () => {
+        if (!confirm('解除与任务的关联？任务里的文件和这里的副本都保留，只是不再同步。')) return
+        await api('/api/sop-card-files/' + f.id, { method: 'PATCH', apply: true, body: { link_task_id: '' } })
+        await loadRisks(); toast('已解除关联', 'ok'); A['sop-file-edit'](null, f.id)
+      },
+      sync: async () => {
+        const r = await api(`/api/tasks/${f.link_task_id}/sync-memo`, { method: 'POST', body: {}, apply: true })
+        await loadRisks()
+        toast(r.errors && r.errors.length ? `同步失败：${r.errors[0].error}` : `已同步 ${(r.updated || []).length} 个副本`, r.errors && r.errors.length ? 'err' : 'ok')
+        A['sop-file-edit'](null, f.id)
+      },
+      goto: async () => {
+        closeModal()
+        S.tab = 'tasks'; S.current = f.link_task_id; S.detail = null
+        await refresh()
+      },
+      open: async () => {
+        const r = await api('/api/files/open', { method: 'POST', body: { path: f.stored_path, reveal: f.file_kind === 'dir' } })
+        toast(r && r.mode === 'activated' ? '已切到已打开的窗口' : '已打开', 'ok')
+      }
     })
   },
 
@@ -2989,7 +3718,8 @@ const A = {
     const kind = (el && el.dataset && el.dataset.kind) || S.libraryKind || 'notice'
     openForm(kind === 'template' ? '登记模板' : '登记通知 / 资料', [
       { key: 'kind', label: '类型', type: 'select', default: kind, options: LIB_KINDS },
-      { key: 'file_path', label: '文件路径', type: 'filepath', default: '', placeholder: '选一个文件；会复制到资料库' },
+      { key: 'file_paths', label: '文件（可多选）', type: 'filepaths', default: '', placeholder: '选一个或多个文件；会复制到资料库',
+        tip: '同一个模板的 Excel、Word、PDF 可以放在同一条目里。' },
       { key: 'title', label: '标题（留空用文件名）', default: '', placeholder: '如：关于印发《……》的通知' },
       { key: 'number', label: '文号', default: '', placeholder: '如：常工政〔2026〕88号' },
       { key: 'year', label: '年份', default: '', placeholder: '如：2026' },
@@ -2998,23 +3728,43 @@ const A = {
       { key: 'move_original', label: '复制后把原件移入待清理（无任务归属时）', type: 'checkbox', default: true,
         tip: '源文件在任务文件夹/归档/资料库内时，系统自动只复制、不移动。' }
     ], async v => {
-      if (!v.file_path) throw new Error('请选择文件')
-      const r = await api('/api/library-items', { method: 'POST', body: v, apply: true })
+      const paths = splitPathLines(v.file_paths)
+      if (!paths.length) throw new Error('请选择文件')
+      const r = await api('/api/library-items', { method: 'POST', body: { ...v, file_paths: paths }, apply: true })
       S.libraryPage = 1
       await loadRisks()
-      toast(r.moved && r.moved.moved ? `已登记；原件移入 ${r.moved.path}` : '已登记；原件保留原处', 'ok')
+      const moved = (r.moves || []).some(x => x && x.moved)
+      toast(`已登记 ${(r.files || []).length || paths.length} 个文件${moved ? '；原件移入待清理' : '；原件保留原处'}`, 'ok')
+    })
+  },
+  'lib-add-files': (el, id) => {
+    const item = (S.library || []).find(x => x.id === id)
+    if (!item) { toast('条目不存在', 'err'); return }
+    openForm(`给「${item.title}」添加配套文件`, [
+      { key: 'file_paths', label: '新增文件（可多选）', type: 'filepaths', default: '',
+        tip: '和当前版本放在一起，不覆盖当前文件；适合 Excel + Word 这类配套材料。' },
+      { key: 'note', label: '说明', default: '', placeholder: '如：配套 Word 模板' },
+      { key: 'move_original', label: '复制后把原件移入待清理（无任务归属时）', type: 'checkbox', default: true }
+    ], async v => {
+      const paths = splitPathLines(v.file_paths)
+      if (!paths.length) throw new Error('请选择文件')
+      await api(`/api/library-items/${id}/files`, { method: 'POST', body: { ...v, file_paths: paths, companion: true }, apply: true })
+      S.libraryPage = 1
+      await loadRisks(); toast(`已加入 ${paths.length} 个配套文件`, 'ok')
     })
   },
   'lib-add-version': (el, id) => {
     const item = (S.library || []).find(x => x.id === id)
     if (!item) { toast('条目不存在', 'err'); return }
     openForm(`给「${item.title}」加新版本`, [
-      { key: 'file_path', label: '新版本文件', type: 'filepath', default: '' },
+      { key: 'file_paths', label: '新版本文件（可多选）', type: 'filepaths', default: '',
+        tip: '同一版本可以包含多个文件；旧版本会保留。' },
       { key: 'note', label: '版本说明', default: '', placeholder: '如：2027 年更新' },
       { key: 'move_original', label: '复制后把原件移入待清理（无任务归属时）', type: 'checkbox', default: true }
     ], async v => {
-      if (!v.file_path) throw new Error('请选择文件')
-      await api(`/api/library-items/${id}/files`, { method: 'POST', body: v, apply: true })
+      const paths = splitPathLines(v.file_paths)
+      if (!paths.length) throw new Error('请选择文件')
+      await api(`/api/library-items/${id}/files`, { method: 'POST', body: { ...v, file_paths: paths }, apply: true })
       S.libraryPage = 1
       await loadRisks(); toast('新版本已加入，旧版本保留', 'ok')
     })
@@ -3027,7 +3777,7 @@ const A = {
   'sop-edit': (el, id) => {
     const c = (S.sopCards || []).find(x => x.id === id)
     if (!c) { toast('卡片不存在', 'err'); return }
-    openForm('编辑备忘卡', sopFormFields(c), async v => {
+    openForm('编辑备忘卡', sopFormFields(c, { withFiles: false }), async v => {
       await api('/api/sop-cards/' + id, { method: 'PATCH', body: v, apply: true })
       await loadRisks(); toast('备忘卡已更新', 'ok')
     })
@@ -3043,9 +3793,13 @@ const A = {
     { key: 'symptom', label: '现象', default: '' },
     { key: 'root_cause', label: '根因', default: '' },
     { key: 'prevention', label: '防错要点（一行一条）', type: 'textarea', default: '',
-      tip: '会显示在对应环节任务的「踩坑提醒」里；只提醒，不挡结项。' },
+      tip: '会显示在对应环节任务的「踩坑提醒」里。' },
+    { key: 'keywords', label: '关键词', default: '', placeholder: '逗号分隔，如：三助一辅,岗位统计,医保退费',
+      tip: '以后在任务里「从风险库添加」时可以按关键词搜到这条，不必记环节。' },
     { key: 'phase_code', label: '所属环节', type: 'select', default: 'deliver',
-      options: ((S.meta.phase_catalog && S.meta.phase_catalog.phases) || []).map(p => ({ value: p.code, label: p.name })) }
+      options: ((S.meta.phase_catalog && S.meta.phase_catalog.phases) || []).map(p => ({ value: p.code, label: p.name })) },
+    { key: 'auto_add', label: '自动加入同类环节的新任务', type: 'checkbox', default: 0,
+      tip: '默认不勾选：新任务不会自动带出这条提醒；需要时可在任务里点「从风险库添加」。' }
   ], async v => {
     v.prevention_check_json = String(v.prevention || '').split(/\n+/).map(s => s.trim()).filter(Boolean)
     delete v.prevention
@@ -3062,9 +3816,13 @@ const A = {
       { key: 'root_cause', label: '根因', default: r.root_cause || '' },
       { key: 'prevention', label: '防错要点（一行一条）', type: 'textarea',
         default: checks.map(x => typeof x === 'string' ? x : (x.label || x.name || '')).filter(Boolean).join('\n') },
+      { key: 'keywords', label: '关键词', default: r.keywords || '', placeholder: '逗号分隔，如：三助一辅,岗位统计',
+        tip: '任务里按关键词搜这条提醒用。' },
       { key: 'phase_code', label: '所属环节', type: 'select', default: r.phase_code || '',
         options: ((S.meta.phase_catalog && S.meta.phase_catalog.phases) || []).map(p => ({ value: p.code, label: p.name }))
-          .concat([{ value: '', label: '通用 / 不挂环节' }]) }
+          .concat([{ value: '', label: '通用 / 不挂环节' }]) },
+      { key: 'auto_add', label: '自动加入同类环节的新任务', type: 'checkbox', default: !!r.auto_add,
+        tip: '默认不勾选：以后新建的同类环节任务不会自动带出这条提醒。' }
     ], async v => {
       v.prevention_check_json = String(v.prevention || '').split(/\n+/).map(s => s.trim()).filter(Boolean)
       delete v.prevention
@@ -3196,7 +3954,7 @@ const A = {
     const labelOf = c => (fields.find(f => f.code === c) || {}).label || c
     const statusDict = STATUS_DICT[S.d.entityType] || ''
     // st 保存草稿：选字段会重建表单，重建后输入不丢
-    const st = { name: '', kind: 'count', f_field: '', f_value: '', group_by: 'grade_band', split_by: '',
+    const st = { name: '', kind: 'count', f_field: '', f_value: '', group_by: 'grade', split_by: '',
       columns: 'biz_key,display_name,college,status' }
     // 界面上的「分组计数」在库里是 kind='pivot'（views.kind 只有 filter / pivot 两种）。
     // 以前直接存 'count'，服务端 runView 不认识就掉进明细分支 —— 于是「新建统计」出来的是 292 人名单。
@@ -3209,7 +3967,7 @@ const A = {
       const kind = uiKind === 'count' ? 'pivot' : 'filter'
       const spec = { entity_type: S.d.entityType, kind }
       if (kind === 'pivot') {
-        spec.group_by = st.group_by || 'grade_band'
+        spec.group_by = st.group_by || 'grade'
         if (st.split_by) spec.split_by = st.split_by
       } else {
         spec.columns = String(st.columns || '').split(',').map(s => s.trim()).filter(Boolean)
@@ -3251,7 +4009,7 @@ const A = {
             tip, onChange: v => { st.f_value = v } })
         } else {
           list.push({ key: 'f_value', label: '条件值', type: 'text', default: st.f_value,
-            placeholder: '例如 示例专业（包含即算命中）', tip, onChange: v => { st.f_value = v } })
+            placeholder: '例如 电气工程（包含即算命中）', tip, onChange: v => { st.f_value = v } })
         }
       }
       if (st.kind === 'count') {
@@ -3261,7 +4019,7 @@ const A = {
             value: f.code, label: f.has_data === 0 ? `${f.label}（暂无数据）` : f.label })),
           tip: noData ? '⚠ 这个字段全库没有数据，分组只会得到「（未填）」一栏' : undefined,
           onChange: v => { st.group_by = v } })
-        // 再拆一列：学年段 / 学院的人数要能单独看出「在学 · 休学 · 未报到」
+        // 再拆一列：年级 / 学院的人数要能单独看出「在学 · 休学 · 未报到」
         const splitOpts = [{ value: '', label: '（不拆，只给总数）' }]
         if (statusDict) splitOpts.push({ value: 'status', label: '按状态拆列' })
         for (const f of fields) {
@@ -3293,7 +4051,7 @@ const A = {
       <h3>要一个精确数字：＋ 新建总览统计</h3>
       <div class="hint">
         选对象（学生/教师/联培/账号）→ 选一层条件字段 → <b>下面会自动列出这个字段现在真实有的值</b>（带人数）→ 勾选。<br>
-        不够精确就「＋ 再加一层条件」，层与层是「且」。例：<span class="mono">学年段=26</span> 且
+        不够精确就「＋ 再加一层条件」，层与层是「且」。例：<span class="mono">年级=2026</span> 且
         <span class="mono">学院=示例D学院</span> 且 <span class="mono">学费=未缴纳</span>。<br>
         保存后卡片立刻出现，右上角 × 可删（只删卡，不动数据）。
       </div>
@@ -3360,7 +4118,7 @@ const A = {
   'import-preview': async () => {
     S.d.preview = await api('/api/import/preview')
     render()
-    toast(`预览完成：${S.d.preview.summary.records} 条记录，未写库`, 'ok')
+    toast(`预览完成：${S.d.preview.summary.records} 条记录，还没导入`, 'ok')
   },
   'import-apply': async () => {
     if (!confirm('确认应用这一批导入？\n只有本次确认才写主库；inbox 原表始终只读；歧义仍进待匹配区。')) return
@@ -3581,6 +4339,20 @@ const A = {
     const r = await api('/api/backup', { method: 'POST', body: { reason: 'ui' } })
     toast(`已备份整库：${r.name}（${Math.round((r.size || 0) / 1024)} KB）`, 'ok')
   },
+  // W20：运行日志统计 / 清理。scope=app|tool|run|all，keep_days 来自页面上的下拉框
+  'logs-stat': async () => { await loadLogs(); toast('已重新统计', 'ok') },
+  'logs-clean': async (el, scope) => {
+    const sel = document.querySelector('#log-keep')
+    const keep = sel ? Number(sel.value) : Number(S.logKeepDays || 7)
+    S.logKeepDays = keep
+    const name = ({ app: '工作台 / 监听日志', tool: '工具日志', run: '工具运行记录', all: '全部日志' })[scope] || scope
+    const when = keep > 0 ? `早于最近 ${keep} 天的部分` : '全部内容'
+    if (!confirm(`清理${name}：删除${when}。\n正在写的那几个 .log 只会清空内容、文件保留。任务、文件、归档数据不受影响。`)) return
+    const r = await api('/api/logs/clean', { method: 'POST', apply: true, body: { scope, keep_days: keep } })
+    const mb = Math.round((r.freed || 0) / 1024)
+    await loadLogs()
+    toast(`已清理 ${r.files || 0} 个日志文件，释放约 ${mb >= 1024 ? (mb / 1024).toFixed(1) + ' MB' : mb + ' KB'}`, 'ok')
+  },
   'pick-path': (el) => {
     openPathPicker(p => {
       const inp = $('#modal-fields').querySelector(`[data-k="${el.dataset.key}"]`)
@@ -3598,6 +4370,7 @@ $('#nav').addEventListener('click', async e => {
   else if (S.tab === 'tools') await loadTools()
   else if (S.tab === 'data') await loadData()
   else if (S.tab === 'conflicts') await loadConflicts()
+  else if (S.tab === 'logs') await loadLogs()
   else render()
 })
 // M2b：工具表单状态已归独立页，主界面不再监听 data-tk
@@ -3660,14 +4433,47 @@ $('#main').addEventListener('change', async e => {
     await refresh(); toast('已更新', 'ok')
   } catch (err) { toast(err.message, 'err') }
 })
-// 资料库搜索：只更新列表，不整页重渲染，避免输入框失焦。
+// 资料库 / 备忘卡搜索，以及风险库条目筛选：只更新列表，不整页重渲染，避免输入框失焦。
 document.addEventListener('input', e => {
-  if (!e.target || e.target.id !== 'lib-search') return
-  S.libraryQuery = e.target.value || ''
-  S.libraryPage = 1
-  const box = document.querySelector('#lib-list')
-  if (box) box.innerHTML = libraryItemsHtml()
+  const id = e.target && e.target.id
+  if (id === 'lib-search') {
+    S.libraryQuery = e.target.value || ''
+    S.libraryPage = 1
+    const box = document.querySelector('#lib-list')
+    if (box) box.innerHTML = libraryItemsHtml()
+    return
+  }
+  if (id === 'sop-search') {
+    S.sopQuery = e.target.value || ''
+    const box = document.querySelector('#sop-grid-box')
+    if (box) box.innerHTML = sopCardsHtml()
+    const hit = document.querySelector('#sop-hit')
+    const q = String(S.sopQuery).trim()
+    if (hit) {
+      const n = (S.sopCards || []).filter(c => sopCardMatches(c, q)).length
+      hit.textContent = q ? `命中 ${n}/${(S.sopCards || []).length}` : `${(S.sopCards || []).length} 张`
+      hit.className = 'badge sop-hit ' + (q && n < (S.sopCards || []).length ? 'warn' : 'gray')
+    }
+    return
+  }
+  if (id === 'risk-q') { filterRiskPick(e.target.value); return }
 })
+/** 风险库挑选：用显示/隐藏做筛选，勾选状态不会因为重渲染丢掉 */
+function filterRiskPick(q) {
+  const kw = String(q || '').trim().toLowerCase()
+  S.riskPickQuery = q || ''
+  let n = 0
+  for (const row of document.querySelectorAll('#risk-list .risk-pick')) {
+    const hay = row.dataset.hay || ''
+    const show = !kw || hay.includes(kw)
+    row.classList.toggle('hidden', !show)
+    if (show) n++
+  }
+  const cnt = document.querySelector('#risk-pick-count')
+  if (cnt) cnt.textContent = kw ? `匹配 ${n} 条` : `共 ${n} 条`
+  const empty = document.querySelector('#risk-pick-empty')
+  if (empty) empty.classList.toggle('hidden', n > 0)
+}
 $('.top-actions').addEventListener('click', async e => {
   const b = e.target.closest('[data-top]'); if (!b) return
   try {

@@ -135,7 +135,7 @@ function addCardFile(app, db, card, srcRel, opts = {}) {
   const srcAbs = folders.fromRel(app, srcRel)
   if (!fs.existsSync(srcAbs)) throw new Error('源文件不存在：' + srcRel)
   const k = folders.pathKind(srcAbs)
-  if (k === 'dir') throw new Error('备忘附件暂只支持单个文件；文件夹请用卡片原来的文件夹入口')
+  if (k === 'dir') throw new Error('备忘附件暂只支持文件，不支持文件夹；文件夹请用卡片原来的文件夹入口')
   const sha = shaOf(srcAbs)
   const linkTaskId = String(opts.link_task_id || '')
   const cleanupAfterCopy = file => {
@@ -204,11 +204,14 @@ function addCardFile(app, db, card, srcRel, opts = {}) {
  */
 function createLibraryItem(app, db, body = {}, opts = {}) {
   const kind = ['notice', 'template', 'other'].includes(body.kind) ? body.kind : 'notice'
-  const srcRel = String(body.file_path || '').trim()
-  if (!srcRel) throw new Error('缺少文件路径')
+  const paths = Array.isArray(body.file_paths) && body.file_paths.length
+    ? body.file_paths.map(x => String(x || '').trim()).filter(Boolean)
+    : [String(body.file_path || '').trim()].filter(Boolean)
+  if (!paths.length) throw new Error('缺少文件路径')
+  const srcRel = paths[0]
   const srcAbs = folders.fromRel(app, srcRel)
   if (!fs.existsSync(srcAbs)) throw new Error('源文件不存在')
-  if (folders.pathKind(srcAbs) === 'dir') throw new Error('资料库条目暂只支持单个文件')
+  if (folders.pathKind(srcAbs) === 'dir') throw new Error('资料库条目暂只支持文件，不支持文件夹')
 
   let item = null
   if (body.item_id) item = db.prepare('SELECT * FROM library_items WHERE id=?').get(body.item_id)
@@ -254,29 +257,40 @@ function createLibraryItem(app, db, body = {}, opts = {}) {
     }
   }
 
-  const file = addLibraryFile(app, db, item, srcRel, {
-    display_name: body.display_name,
-    category: body.category,
-    note: body.note,
-    version: body.version
-  })
-
-  let moved = { moved: false, reason: '保留原件' }
-  if (body.move_original !== false) {
-    try { moved = moveToCleanup(app, db, srcAbs, item.title, opts) }
-    catch (e) { moved = { moved: false, reason: e.message } }
+  const files = []
+  const moves = []
+  const displayNames = Array.isArray(body.display_names) ? body.display_names : []
+  for (let i = 0; i < paths.length; i++) {
+    const rel = paths[i]
+    const abs = folders.fromRel(app, rel)
+    if (!fs.existsSync(abs)) throw new Error('源文件不存在：' + rel)
+    const f = addLibraryFile(app, db, item, rel, {
+      display_name: displayNames[i] || (i === 0 ? body.display_name : ''),
+      category: body.category,
+      note: body.note,
+      version: i === 0 ? body.version : undefined,
+      companion: i > 0
+    })
+    files.push(f)
+    if (body.move_original !== false) {
+      try { moves.push(moveToCleanup(app, db, abs, item.title, opts)) }
+      catch (e) { moves.push({ moved: false, reason: e.message }) }
+    } else {
+      moves.push({ moved: false, reason: '保留原件' })
+    }
   }
-  return { item, file, moved }
+  return { item, file: files[0], files, moved: moves[0] || { moved: false, reason: '保留原件' }, moves }
 }
 
 function addLibraryFile(app, db, item, srcRel, opts = {}) {
   const srcAbs = folders.fromRel(app, srcRel)
   if (!fs.existsSync(srcAbs)) throw new Error('源文件不存在')
-  if (folders.pathKind(srcAbs) === 'dir') throw new Error('资料库条目暂只支持单个文件')
+  if (folders.pathKind(srcAbs) === 'dir') throw new Error('资料库条目暂只支持文件，不支持文件夹')
   const sha = shaOf(srcAbs)
   const current = db.prepare('SELECT * FROM library_files WHERE item_id=? AND is_current=1 ORDER BY version DESC LIMIT 1').get(item.id)
-  if (current && current.file_sha256 === sha && fs.existsSync(folders.fromRel(app, current.stored_path))) {
-    return { ...current, duplicate: true }
+  const sameCurrent = db.prepare('SELECT * FROM library_files WHERE item_id=? AND is_current=1 AND file_sha256=? LIMIT 1').get(item.id, sha)
+  if (sameCurrent && fs.existsSync(folders.fromRel(app, sameCurrent.stored_path))) {
+    return { ...sameCurrent, duplicate: true }
   }
   const dir = itemDir(app, item)
   fs.mkdirSync(dir, { recursive: true })
@@ -291,6 +305,12 @@ function addLibraryFile(app, db, item, srcRel, opts = {}) {
     }
   }
   const max = db.prepare('SELECT COALESCE(MAX(version),0) v FROM library_files WHERE item_id=?').get(item.id).v
+  // companion：同一批附件（如一份 Excel + 一份 Word）挂在同一个条目、同一个版本下，
+  // 不把已有当前文件降级；普通「新版本」才把旧当前文件置 0。
+  const companion = !!opts.companion
+  const version = Number(opts.version) || (companion
+    ? Number(current && current.version) || Number(max) || 1
+    : Number(max) + 1)
   const at = new Date().toISOString()
   const row = {
     id: `lif-${Date.now().toString(36)}-${crypto.randomBytes(3).toString('hex')}`,
@@ -302,13 +322,15 @@ function addLibraryFile(app, db, item, srcRel, opts = {}) {
     file_sha256: sha,
     size_bytes: sizeOf(dest),
     file_kind: kindOf(dest),
-    version: Number(opts.version) || (Number(max) + 1),
+    version,
     is_current: 1,
     note: String(opts.note || ''),
     created_at: at,
     updated_at: at
   }
-  db.prepare('UPDATE library_files SET is_current=0, updated_at=? WHERE item_id=?').run(at, item.id)
+  if (!companion) {
+    db.prepare('UPDATE library_files SET is_current=0, updated_at=? WHERE item_id=?').run(at, item.id)
+  }
   db.prepare(`INSERT INTO library_files
     (id,item_id,display_name,category,stored_path,original_path,file_sha256,size_bytes,file_kind,version,is_current,note,created_at,updated_at)
     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(
@@ -394,7 +416,8 @@ function migrateLegacyCards(app, db, opts = {}) {
     if (!fs.existsSync(abs)) { skipped.push({ card_id: card.id, reason: '路径不存在' }); continue }
     if (folders.pathKind(abs) === 'dir') { skipped.push({ card_id: card.id, reason: '目录入口保留原样' }); continue }
     try {
-      const r = addCardFile(app, db, card, card.link_path, { category: '旧卡片入口', note: '由原 link_path 迁移', move_original: false })
+      // W20：不再把「旧卡片入口」写进分类、也不再留迁移说明——卡片上只显示文件名
+      const r = addCardFile(app, db, card, card.link_path, { category: '', note: '', move_original: false })
       db.prepare('UPDATE sop_cards SET link_path=?, updated_at=? WHERE id=?').run('', new Date().toISOString(), card.id)
       migrated.push({ card_id: card.id, file_id: r.file.id })
     } catch (e) { skipped.push({ card_id: card.id, reason: e.message }) }

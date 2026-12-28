@@ -47,6 +47,12 @@ function legacyMirrorPath(app) {
  */
 function mirrorRowsByType(db, type) {
   const defs = query.fieldOptions(db, type)
+  const statusLabels = {}
+  try {
+    for (const r of dbx.all(db, "SELECT code,label FROM dicts WHERE enabled=1 AND kind IN ('student_status','teacher_status')")) {
+      if (r.code && r.label) statusLabels[r.code] = r.label
+    }
+  } catch { /* 老库没有 dicts 时保留原始码值 */ }
   const isAccount = type === 'account'
   const baseCols = BASE_CODES
     .filter(c => !(isAccount && (c === 'college' || c === 'match_state')))
@@ -58,6 +64,9 @@ function mirrorRowsByType(db, type) {
     const d = jparse(e.data, {})
     rows.push(cols.map(c => {
       const v = BASE_CODES.includes(c.code) ? (e[c.code] || '') : (d[c.code] || '')
+      // 状态列输出中文标签（在学/休学/未报到/退学），和界面一致；
+      // 回改核查会把中文标签再归一成码值，不会把「退学」写进 status。
+      if (c.code === 'status' && statusLabels[v]) return String(statusLabels[v])
       return String(v === undefined || v === null ? '' : v)
     }))
   }

@@ -84,6 +84,11 @@ function pathEquals(a, b) {
   }
 }
 
+/** 文件内容 SHA-256；用于判断两份同名文件是不是完全一样。 */
+function fileSha256(p) {
+  return crypto.createHash('sha256').update(fs.readFileSync(p)).digest('hex')
+}
+
 /**
  * 路径归一化成去重 key。
  * ⚠️ 必须和 pathEquals 用同一套规则：合并时若图省事写
@@ -383,27 +388,73 @@ class Store {
     if (mode === 'off') return { path: srcPath, copied: false, reason: 'off' }
     if (!srcPath || !fs.existsSync(srcPath)) return { path: srcPath, copied: false, reason: 'missing' }
 
-    // 已经在任务资料夹里了 → 不重复搬
-    const root = this.taskFolderPath(task)
-    try {
-      if (path.resolve(srcPath).toLowerCase().startsWith(path.resolve(root).toLowerCase() + path.sep.toLowerCase())) {
-        return { path: srcPath, copied: false, reason: 'already-inside' }
-      }
-    } catch { /* 路径异常就继续走正常流程 */ }
+    const root = this.ensureTaskFolder(task)
+    const dir = path.join(root, this.collegeSubdirName(college))
+    const srcAbs = path.resolve(srcPath)
+    const rootAbs = path.resolve(root)
+    const base = path.basename(srcAbs)
 
-    const dir = path.join(this.ensureTaskFolder(task), this.collegeSubdirName(college))
+    // 已经在任务资料夹里了。这里分三种情况：
+    //   1) 已在目标学院子目录 → 直接复用；
+    //   2) 在别的学院子目录 → 不动，避免把别的学院文件搬乱；
+    //   3) 在任务根目录 → **移动**进目标学院子目录，消除「根目录 + 子目录」两份。
+    let relInside = ''
+    try {
+      const rel = path.relative(rootAbs, srcAbs)
+      if (rel && !rel.startsWith('..') && !path.isAbsolute(rel)) relInside = rel
+    } catch { /* 路径异常就继续走正常流程 */ }
+    if (relInside) {
+      const relParts = relInside.split(path.sep)
+      if (relParts.length > 1) return { path: srcPath, copied: false, reason: 'already-inside' }
+
+      fs.mkdirSync(dir, { recursive: true })
+      let dest = path.join(dir, base)
+      let sourceGone = false
+      if (fs.existsSync(dest)) {
+        let same = false
+        try { same = fileSha256(srcAbs) === fileSha256(dest) } catch { /* 读不到就当不同 */ }
+        if (same) {
+          // 根目录这份与学院子目录那份完全一样：删掉根目录重复件即可，不覆盖子目录。
+          try { fs.unlinkSync(srcAbs); sourceGone = true } catch { /* 删不掉就留着，登记仍指向子目录 */ }
+          return { path: dest, copied: false, moved: sourceGone, reason: 'merged-root-duplicate' }
+        }
+        const ext = path.extname(base)
+        const stem = path.basename(base, ext)
+        let i = 1
+        while (fs.existsSync(dest) && i < 1000) {
+          dest = path.join(dir, `${stem}_${i}${ext}`)
+          i++
+        }
+      }
+      // 根目录文件 → 学院子目录：优先 rename；跨盘失败则复制 + 校验 + 删源。
+      try {
+        fs.renameSync(srcAbs, dest)
+      } catch {
+        fs.copyFileSync(srcAbs, dest)
+        try {
+          if (fileSha256(dest) !== fileSha256(srcAbs)) throw new Error('根目录文件归并校验失败')
+          fs.unlinkSync(srcAbs)
+        } catch (err) {
+          try { fs.rmSync(dest, { force: true }) } catch { /* ignore */ }
+          throw err
+        }
+      }
+      return { path: dest, copied: false, moved: true, reason: 'merged-root' }
+    }
+
     fs.mkdirSync(dir, { recursive: true })
 
-    const base = path.basename(srcPath)
     let dest = path.join(dir, base)
 
     // 目标已存在：内容一样就跳过，不一样就加后缀，绝不覆盖
     if (fs.existsSync(dest)) {
       try {
-        const a = fs.statSync(srcPath)
+        const a = fs.statSync(srcAbs)
         const b = fs.statSync(dest)
-        if (a.size === b.size) return { path: dest, copied: false, reason: 'duplicate' }
-      } catch { /* 读不到大小就当不同处理 */ }
+        if (a.size === b.size && fileSha256(srcAbs) === fileSha256(dest)) {
+          return { path: dest, copied: false, reason: 'duplicate' }
+        }
+      } catch { /* 读不到大小/哈希就当不同处理 */ }
       const ext = path.extname(base)
       const stem = path.basename(base, ext)
       let i = 1
@@ -416,13 +467,13 @@ class Store {
     if (mode === 'move') {
       // 跨盘移动会失败，退回"复制后删源"
       try {
-        fs.renameSync(srcPath, dest)
+        fs.renameSync(srcAbs, dest)
       } catch {
-        fs.copyFileSync(srcPath, dest)
-        try { fs.unlinkSync(srcPath) } catch { /* 删不掉就留着，不影响主流程 */ }
+        fs.copyFileSync(srcAbs, dest)
+        try { fs.unlinkSync(srcAbs) } catch { /* 删不掉就留着，不影响主流程 */ }
       }
     } else {
-      fs.copyFileSync(srcPath, dest)
+      fs.copyFileSync(srcAbs, dest)
     }
     return { path: dest, copied: true, reason: mode }
   }
@@ -448,6 +499,7 @@ class Store {
         const primary = f?.filePath
         const source = f?.sourcePath
         if (!primary || !source) continue
+        if (this.isAggregateArtifact(task, primary) || this.isAggregateArtifact(task, source)) continue
         const pa = path.resolve(primary)
         const sa = path.resolve(source)
         if (pa.toLowerCase() === sa.toLowerCase()) continue
@@ -980,8 +1032,9 @@ class Store {
     return p
   }
 
-  /** 目标学院名单：优先用任务自带的，否则从联系人表推导 */
+  /** 目标学院名单：优先用任务自带的，否则从 contacts.xlsx 的 units 表推导（含无 QQ 的候选单位） */
   collegesFromContacts(contacts) {
+    if (contacts.units) return contacts.units().map(u => u.college).filter(Boolean)
     const set = new Set()
     for (const c of contacts.all ? contacts.all() : []) {
       if (c.college) set.add(c.college)
@@ -1288,10 +1341,34 @@ class Store {
    * @param {{similarity?:number|null, manual?:boolean}} [opts]
    * @returns {{ok:boolean, reason?:string, added?:boolean, filePath?:string, files?:number}}
    */
+  /**
+   * 是否是本任务自己生成的汇总/归集产物。
+   *
+   * 汇总稿会落在任务资料夹，下一轮对账很容易把它当成“研究生处又交了一份表”
+   * 再复制进学院子目录，形成“汇总的汇总”。这里统一识别并排除。
+   */
+  isAggregateArtifact(task, filePath) {
+    if (!task || !filePath) return false
+    const abs = path.resolve(filePath)
+    const p = this.getProgress(task, { create: false })
+    if (p && p.aggregated && p.aggregated.path) {
+      try {
+        if (path.resolve(p.aggregated.path).toLowerCase() === abs.toLowerCase()) return true
+      } catch { /* ignore */ }
+    }
+    const base = path.basename(abs)
+    const safeName = String(task.name || '').replace(/[\\/:*?"<>|]/g, '_').slice(0, 60)
+    if (!safeName) return false
+    return base.startsWith(`${safeName}_汇总`) && /\.(xlsx|xls)$/i.test(base)
+  }
+
   addSubmission(taskId, college, filePath, { similarity = null, manual = true } = {}) {
     const task = this.tasks.tasks.find((t) => t.id === taskId)
     if (!task) return { ok: false, reason: '任务不存在' }
     if (!college) return { ok: false, reason: '请选择学院' }
+    if (this.isAggregateArtifact(task, filePath)) {
+      return { ok: false, reason: '这是本任务生成的汇总稿，不能再作为学院提交收进来' }
+    }
     // ⚠️ 故意**不**因为"文件不存在"就拒绝登记：
     //    手动指派 / 补归档时文件可能已被移走，但用户的登记意图是明确的，
     //    界面会用 exists=false 把它标成"文件已不在磁盘上"，由用户决定去留。
@@ -1402,14 +1479,21 @@ class Store {
    * 撤掉最后一份 → 该学院退回 `pending`（未提交）。
    * 撤掉中间某份 → 其余保留；单文件字段（filePath/fileName）指向剩余的最新一份。
    *
-   * **不删除磁盘文件**——只解除登记，原文仍在 QQ_files 里，可再指派回来。
+   * **默认不删除磁盘文件**——只解除登记；传 `{deleteCopy:true}` 时，
+   * 才删除**任务资料夹内**那一份由“收进来”产生的副本，原文件不动。
+   *
+   * 无论是否删副本，都会把这份文件（含 sourcePath）写进 hard ignore：
+   * 手动移除就是“不是目标文件”，之后扫描/相似度再高也不再自动收进来；
+   * 用户仍可在浏览弹窗里手动「收进来」。
    *
    * @param {string} taskId
    * @param {string} college
    * @param {string} filePath 要移除的那一份
-   * @returns {{ok:boolean, reason?:string, remaining?:number}}
+   * @param {{deleteCopy?:boolean}} [opts]
+   * @returns {{ok:boolean, reason?:string, remaining?:number, copyDeleted?:boolean,
+   *           copyPath?:string, copyError?:string}}
    */
-  removeSubmission(taskId, college, filePath) {
+  removeSubmission(taskId, college, filePath, { deleteCopy = false } = {}) {
     const task = this.tasks.tasks.find((t) => t.id === taskId)
     if (!task) return { ok: false, reason: '任务不存在' }
     const p = this.getProgress(task, { create: false })
@@ -1424,11 +1508,46 @@ class Store {
         : []
 
     const before = list.length
+    const target = list.find((f) => pathEquals(f.filePath, filePath))
     list = list.filter((f) => !pathEquals(f.filePath, filePath))
     if (list.length === before) return { ok: false, reason: '没找到这份文件' }
 
+    // 是否顺手删任务资料夹里的副本：只删任务根目录内的文件，绝不动 QQ_files 原文件。
+    let copyDeleted = false
+    let copyError = ''
+    const copyPath = target?.filePath || filePath
+    if (deleteCopy) {
+      try {
+        const root = path.resolve(this.taskFolderPath(task))
+        const abs = path.resolve(copyPath)
+        const inside = abs.toLowerCase().startsWith(root.toLowerCase() + path.sep.toLowerCase())
+        if (!inside) copyError = '不在任务资料夹内，原文件不动'
+        else if (!fs.existsSync(abs)) copyError = '副本已不存在'
+        else if (fs.statSync(abs).isFile()) {
+          fs.rmSync(abs, { force: true })
+          copyDeleted = true
+        } else copyError = '不是文件，跳过'
+      } catch (err) {
+        copyError = err.message
+      }
+    }
+
+    // 手动移除 = 不是目标文件：写 hard ignore（含来源路径），扫描不再自动加回来。
+    // 仍允许在浏览弹窗里手动「收进来」，不受这里拦截。
+    const sourcePath = target?.sourcePath || ''
+    const ignoredPaths = [copyPath]
+    if (sourcePath && !pathEquals(sourcePath, copyPath)) ignoredPaths.push(sourcePath)
+    for (const pth of ignoredPaths) {
+      if (!pth) continue
+      try {
+        this.markIgnored(pth, target?.fileName || path.basename(pth), 'removed-from-collected', 'hard')
+      } catch { /* 忽略名单写失败不阻断移除本身 */ }
+    }
+
     if (!list.length) {
       // 最后一份被撤掉 → 退回未提交
+      // 显式抬高 rev：磁盘里旧的 submitted 可能和内存同 rev，只靠 saveProgress 的
+      // 自增合并会被判成“没更新”，移除又退回 submitted（实测过）。
       p.colleges[college] = {
         status: 'pending',
         filePath: null,
@@ -1436,6 +1555,7 @@ class Store {
         at: null,
         similarity: null,
         files: [],
+        rev: Math.max(Number(st.rev) || 0, Date.now() * 1000),
       }
     } else {
       // 新数组按时间升序，单文件字段指向最新一份
@@ -1457,7 +1577,24 @@ class Store {
       p.aggregated = { ...p.aggregated, stale: true, staleAt: new Date().toISOString() }
     }
     this.saveProgress()
-    return { ok: true, remaining: list.length }
+    // 再做一次「只强制这一个学院」的落盘：saveProgress 的合并逻辑会把磁盘里
+    // 旧的 submitted 和内存 pending 判成同版本而保留旧的，导致界面仍显示文件。
+    try {
+      const fresh = readJson(this.progressPath, null)
+      if (fresh && fresh.tasks && fresh.tasks[task.id] && fresh.tasks[task.id].colleges) {
+        fresh.tasks[task.id].colleges[college] = p.colleges[college]
+        writeJsonAtomic(this.progressPath, fresh)
+        this.progress = fresh
+        this.#ignoreSeenState()
+      }
+    } catch { /* 强制落盘失败时保留上面的结果 */ }
+    return {
+      ok: true,
+      remaining: list.length,
+      copyDeleted,
+      copyPath,
+      copyError,
+    }
   }
 }
 

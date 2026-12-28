@@ -140,6 +140,55 @@
   .hdr-preview tr.is-sign{background:#fff7ed}
   .hdr-preview tr.is-sign td.mk{color:#c2410c;font-weight:600}
   .hdr-preview tr.is-data td.mk{color:var(--dim)}
+  /* 「＋ 添加文件」：比普通按钮小一档，不抢已收文件列表的注意力 */
+  button.add-file{font-size:11.5px;padding:4px 9px;border-radius:6px;border-color:#bfdbfe;background:#eff6ff;
+                  color:#1d4ed8;font-weight:500;line-height:1.5}
+  button.add-file:hover{background:#dbeafe;border-color:#93c5fd}
+  /* ---- 浏览并添加：按学院打开的弹窗 ---- */
+  .modal-mask{position:fixed;inset:0;background:rgba(15,23,42,.34);z-index:80;display:flex;align-items:center;justify-content:center;padding:20px}
+  .browse-modal{width:min(760px,100%);max-height:86vh;background:#fff;border:1px solid var(--line);border-radius:12px;
+                box-shadow:0 24px 60px rgba(15,23,42,.22);display:flex;flex-direction:column;overflow:hidden}
+  .browse-modal .bm-head{display:flex;align-items:flex-start;gap:12px;padding:15px 18px;border-bottom:1px solid var(--line)}
+  .browse-modal .bm-head h3{margin:0;font-size:15px;font-weight:600}
+  .browse-modal .bm-head .muted{margin-top:2px}
+  .browse-modal .bm-x{margin-left:auto;border:none;background:transparent;font-size:18px;line-height:1;color:var(--dim);
+                      padding:2px 5px;border-radius:6px;cursor:pointer}
+  .browse-modal .bm-x:hover{background:var(--dim-bg);color:var(--text)}
+  .browse-modal .bm-quick{display:flex;flex-wrap:wrap;gap:6px;padding:10px 18px 4px}
+  .browse-modal .bm-quick button{font-size:12px;padding:4px 10px;border-radius:20px;border:1px solid var(--line);
+                                 background:#fff;color:#475569}
+  .browse-modal .bm-quick button.on{background:#eff6ff;border-color:#93c5fd;color:#1d4ed8}
+  /* 文件类型快速筛选：大类一行，选中大类后出现可选的子类 */
+  .browse-modal .bm-types{padding:4px 18px 9px;border-bottom:1px solid var(--line);display:flex;flex-direction:column;gap:6px}
+  .browse-modal .type-row{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+  .browse-modal .type-label{font-size:11.5px;color:var(--dim);flex:none;min-width:30px}
+  .browse-modal .type-chip{font-size:12px;padding:3px 10px;border-radius:16px;border:1px solid var(--line);
+                           background:#fff;color:#475569;cursor:pointer;line-height:1.5}
+  .browse-modal .type-chip:hover{background:#f8fafc;border-color:#cbd5e1}
+  .browse-modal .type-chip.on{background:#ecfdf5;border-color:#6ee7b7;color:#047857;font-weight:600}
+  .browse-modal .type-chip.sub{font-size:11.5px;padding:2px 9px;background:#f8fafc}
+  .browse-modal .type-chip.sub.on{background:#eff6ff;border-color:#93c5fd;color:#1d4ed8}
+  .browse-modal .bm-dir{padding:8px 18px 10px;color:var(--dim);font-size:12px;border-bottom:1px solid var(--line);
+                        display:flex;gap:8px;align-items:center}
+  .browse-modal .bm-dir .mono{font-family:ui-monospace,Consolas,monospace;font-size:11.5px;word-break:break-all;flex:1}
+  .browse-modal .bm-list{overflow:auto;padding:4px 0 10px}
+  .browse-modal .frow{padding:7px 18px}
+  .browse-modal .frow .fmeta{min-width:92px}
+  .browse-modal .frow .btn-loc{font-size:11.5px;padding:3px 8px;border-radius:6px}
+  .browse-modal .frow .btn-add{font-size:11.5px;padding:3px 9px;border-radius:6px;background:var(--accent);
+                               border:1px solid var(--accent);color:#fff}
+  .browse-modal .frow .btn-add:hover{background:#1d4ed8}
+  .browse-modal .bm-empty{padding:24px;text-align:center;color:var(--dim);font-size:13px}
+  /* 移除已收文件：带「是否连副本一起删」的确认弹窗 */
+  .remove-modal{width:min(560px,100%)}
+  .remove-modal .remove-body{padding:14px 18px;font-size:13px;line-height:1.7}
+  .remove-modal .rm-file{font-weight:600;word-break:break-all;margin:2px 0 8px}
+  .remove-modal .rm-warn{background:#fffbeb;border:1px solid #fde68a;border-radius:8px;padding:9px 11px;color:#92400e;margin:8px 0}
+  .remove-modal .rm-copy{display:flex;align-items:flex-start;gap:8px;border:1px solid var(--line);border-radius:8px;padding:10px 11px;margin-top:10px;cursor:pointer}
+  .remove-modal .rm-copy input{margin-top:2px}
+  .remove-modal .rm-copy .t{font-weight:600}
+  .remove-modal .rm-copy .d{font-size:12px;color:var(--dim);margin-top:2px}
+  .remove-modal .bm-foot{display:flex;justify-content:flex-end;gap:8px;padding:10px 18px 14px;border-top:1px solid var(--line)}
   label.sub{display:block;font-size:12px;color:var(--dim);margin-bottom:3px}
 </style>
 </head>
@@ -150,7 +199,7 @@
   <span class="sp"></span>
   <a class="navlink" id="navSwitch" href="/files">📎 文件收集 →</a>
   <span class="muted" id="hdrTime"></span>
-  <button class="sm" id="btnRefresh">刷新</button>
+  <button class="sm" id="btnRefresh" title="先扫描 QQ_files 里的新文件，再刷新页面">刷新</button>
 </header>
 
 <main>
@@ -254,35 +303,6 @@
     </div>
   </section>
 
-  <!-- 文件收集专用：翻各学院归档目录，挑文件收进来（"预览 + 手动指派"） -->
-  <section id="browseSec" style="display:none">
-    <h2>🔍 浏览文件 · 手动指派</h2>
-    <div class="muted" style="margin-bottom:10px">
-      文件名关键词认领不到的文件，可以在这里自己翻、自己挑：选任务、学院和来源 → 点「收进来」。<br>
-      样表目录也能翻，找不回时还可以直接粘贴完整路径。看内容点「打开」；只想找它在哪，点「定位」。原文件不会被移动。
-    </div>
-    <div class="row" style="align-items:flex-end">
-      <div style="max-width:240px"><label>任务</label><select id="bTask"></select></div>
-      <div style="max-width:180px"><label>学院</label><select id="bCollege"></select></div>
-      <div style="max-width:190px"><label>从哪里翻</label>
-        <select id="bSource">
-          <option value="college">学院目录</option>
-          <option value="task">任务资料夹</option>
-          <option value="download">QQ 下载</option>
-          <option value="sample">样表目录</option>
-        </select>
-      </div>
-      <div><button id="btnBrowse">列出文件</button></div>
-    </div>
-    <div class="row" style="align-items:flex-end;margin-top:8px">
-      <div style="flex:1"><label>找不到时，直接粘贴完整文件路径</label>
-        <input type="text" id="bFilePath" placeholder="例如：collector\samples\xxx.xls">
-      </div>
-      <div><button id="btnAssignPath">直接收进来</button></div>
-    </div>
-    <div id="browseList" style="margin-top:12px"></div>
-  </section>
-
   <section id="collectedSec">
     <h2>📥 各学院已收文件 <span class="sp"></span>
       <span class="muted" id="collectedCount"></span>
@@ -290,18 +310,18 @@
              style="width:190px;padding:5px 9px;font-size:12.5px">
     </h2>
     <div class="muted" style="margin-bottom:10px">
-      点学院名展开/收起。<b>未收学院也会列出来</b>，可以直接点「浏览并添加文件」手动挑选；<b>移除</b>只解除登记，磁盘上的原文件不动，可以再指派回来。<br>
+      点学院名展开/收起。<b>未收学院也会列出来</b>，点「＋ 添加文件」会打开浏览弹窗，默认定位到该学院目录，也可以切到 QQ 下载 / 研究生处 / 桌面找文件。浏览时可按<b>表格 / 文字 / PDF / 图片 / 压缩包</b>快速筛选（类目读 <code>config/file-types.json</code>）。<b>移除</b>默认同时清掉任务资料夹里的副本（可在弹窗里取消勾选），QQ_files 原文件不动；移除过的文件会记入彻底忽略，下次扫描/相似度再高也不会自动加回来，仍可手动「收进来」。<br>
       只显示<b>在办任务</b>；已归档任务的文件请到上面「已归档任务」里看（任务仍可下载）。
     </div>
     <div id="collected"></div>
   </section>
 
   <section id="pendSec" style="display:none">
-    <h2>⚠️ 待确认文件 <span class="sp"></span><span class="muted" id="pendCount"></span>
+    <h2>🔍 发现文件 · 手动指派 <span class="sp"></span><span class="muted" id="pendCount"></span>
       <button class="sm" id="btnPrune" title="清掉「文件已删除」和「已被认领」的失效条目">清理失效条目</button>
     </h2>
     <div class="muted" style="margin-bottom:10px">
-      这些文件认不出属于哪个任务。原文件没有被移动，指派后即计入进度。<br>
+      收集器自动发现、但认不出归属的文件会列在这里。选任务和学院后点「指派」，即计入进度。<br>
       <b>忽略</b>＝暂时不管，可在下面「已忽略」里恢复或进一步彻底忽略；<b>彻底忽略</b>＝这不是我要收的表，永不再识别。
     </div>
     <div id="pending"></div>
@@ -370,6 +390,22 @@
 </main>
 
 <div id="toast"></div>
+
+<div id="browseMask" class="modal-mask" style="display:none">
+  <div class="browse-modal">
+    <div class="bm-head">
+      <div>
+        <h3>浏览并添加文件</h3>
+        <div class="muted" id="browseCtx">—</div>
+      </div>
+      <button class="bm-x" id="browseClose" title="关闭">×</button>
+    </div>
+    <div class="bm-quick" id="browseQuick"></div>
+    <div class="bm-types" id="browseTypes"></div>
+    <div class="bm-dir"><span id="browseDirLabel">目录</span><span class="mono" id="browseDir">读取中…</span><span id="browseCount"></span></div>
+    <div class="bm-list" id="browseModalList"></div>
+  </div>
+</div>
 
 <div id="editMask" style="display:none;position:fixed;inset:0;background:rgba(15,23,42,.45);z-index:900;align-items:center;justify-content:center;padding:16px">
   <div style="background:#fff;border-radius:14px;max-width:560px;width:100%;padding:20px;max-height:90vh;overflow:auto;box-shadow:0 20px 60px rgba(0,0,0,.25)">
@@ -687,6 +723,76 @@ function fmtTime(iso){
   catch{ return ""; }
 }
 
+/**
+ * 移除已收文件的确认弹窗。
+ * 默认勾选「同时删除任务资料夹里的副本」（用户明确偏好），但可以取消；
+ * 不管勾不勾，移除后都会写 hard ignore，下次扫描/相似度 1 也不会自动加回来。
+ */
+function askRemoveSubmission(t, c, f, onDone){
+  const pathOf = String(f.filePath || "");
+  const root = String(t.folderPath || "").replace(/\\/g,"/").replace(/\/+$/,"");
+  const copyInFolder = !!root && pathOf.replace(/\\/g,"/").toLowerCase().startsWith(root.toLowerCase() + "/");
+
+  const mask = el("div","modal-mask remove-modal-mask");
+  mask.style.zIndex = "120";
+  const box = el("div","browse-modal remove-modal");
+  const head = el("div","bm-head");
+  const titleWrap = el("div");
+  titleWrap.appendChild(el("h3", null, "移除已收文件"));
+  titleWrap.appendChild(el("div","muted", `${t.name} · ${c.college}`));
+  head.appendChild(titleWrap);
+  const x = el("button","bm-x","×");
+  head.appendChild(x);
+  box.appendChild(head);
+
+  const body = el("div","remove-body");
+  body.appendChild(el("div","muted","文件"));
+  body.appendChild(el("div","rm-file", f.fileName || "(无名)"));
+  body.appendChild(el("div","muted","移除后不会再被自动扫描回来；仍可在「＋ 添加文件」里手动收回来。"));
+  let chk = null;
+  if(copyInFolder){
+    const lab = el("label","rm-copy");
+    chk = document.createElement("input");
+    chk.type = "checkbox";
+    chk.checked = true;
+    chk.id = "rmCopy";
+    const tx = el("div");
+    tx.appendChild(el("div","t","同时删除任务资料夹里的副本"));
+    tx.appendChild(el("div","d","只删这份“收进来”产生的副本；QQ_files 里的原文件不动。"));
+    lab.appendChild(chk);
+    lab.appendChild(tx);
+    body.appendChild(lab);
+  } else {
+    body.appendChild(el("div","rm-copy", "这份文件不在任务资料夹内，没有可清理的副本；只解除登记。"));
+  }
+  box.appendChild(body);
+
+  const foot = el("div","bm-foot");
+  const cancel = el("button","sm","取消");
+  const ok = el("button","primary","移除");
+  foot.appendChild(cancel);
+  foot.appendChild(ok);
+  box.appendChild(foot);
+  mask.appendChild(box);
+  document.body.appendChild(mask);
+
+  const close = () => { document.onkeydown = null; mask.remove(); };
+  x.onclick = close;
+  cancel.onclick = close;
+  mask.onclick = (e) => { if(e.target === mask) close(); };
+  document.onkeydown = (e) => { if(e.key === "Escape") close(); };
+  ok.onclick = async () => {
+    ok.disabled = true;
+    try{
+      await onDone({ deleteCopy: !!(chk && chk.checked) });
+      close();
+    } catch(e){
+      ok.disabled = false;
+      toast(e.message || "移除失败", "err", 5000);
+    }
+  };
+}
+
 function renderCollected(){
   const box = $("collected");
   // STATE.tasks 只含**未归档**的在办任务，所以归档任务的文件天然不出现在这里
@@ -748,7 +854,7 @@ function renderCollected(){
         : (c.filePath ? [{filePath:c.filePath,fileName:c.fileName,at:c.at,similarity:c.similarity}] : []);
 
       if(!files.length){
-        body.appendChild(el("div","col-agg","还没收到文件。可以手动浏览、选择文件归给这个学院。"));
+        body.appendChild(el("div","col-agg","还没收到文件。可以点下面的「＋ 添加文件」从这个学院目录里挑。"));
       }
       for(const f of files){
         const row = el("div","frow" + (f.exists === false ? " missing" : ""));
@@ -769,20 +875,23 @@ function renderCollected(){
         row.appendChild(meta);
 
         const del = el("button","btn-del","移除");
-        del.title = "只解除登记，不删除磁盘文件";
-        del.onclick = async (ev) => {
+        del.title = "解除登记；可选择是否同时删除任务资料夹里的副本（原文件不动）";
+        del.onclick = (ev) => {
           ev.stopPropagation();
-          if(!confirm(`确定移除这一份？\n\n${f.fileName}\n\n只解除登记，磁盘文件不动。`)) return;
-          const r = await api("/api/task/unassign", {method:"POST",headers:{"Content-Type":"application/json"},
-            body: JSON.stringify({taskId:t.id, college:c.college, filePath:f.filePath})});
-          toast(r.message); if(r.ok) load();
+          askRemoveSubmission(t, c, f, async ({deleteCopy}) => {
+            const r = await api("/api/task/unassign", {method:"POST",headers:{"Content-Type":"application/json"},
+              body: JSON.stringify({taskId:t.id, college:c.college, filePath:f.filePath, delete_copy:!!deleteCopy})});
+            if(!r.ok) throw new Error(r.message || "移除失败");
+            toast(r.message, "ok", 5000);
+            await load();
+          });
         };
         row.appendChild(del);
         body.appendChild(row);
       }
 
-      const add = el("button","sm primary","浏览并添加文件");
-      add.title = "打开下面的文件浏览区，按这个任务 / 学院挑文件登记；原文件不动";
+      const add = el("button","add-file","＋ 添加文件");
+      add.title = "打开文件浏览弹窗，默认从该学院目录找；原文件不动";
       add.onclick = () => openBrowseFor(t.id, c.college);
       body.appendChild(add);
 
@@ -1255,6 +1364,9 @@ function renderPreview(r, taskId){
   if(r.warn){
     box.appendChild(el("div","muted err","⚠ " + r.warn));
   }
+  if(r.headerRowHint){
+    box.appendChild(el("div","muted err", r.headerRowHint));
+  }
 
   const wrap = el("div","hdr-preview");
   const table = document.createElement("table");
@@ -1493,65 +1605,174 @@ $("btnEditSave").onclick = async () => {
   load();
 };
 
-/** 从「各学院已收文件」点「浏览并添加」：直接带着任务/学院跳到浏览区 */
+/* ---------------- 文件收集：按学院打开浏览弹窗 ---------------- */
+
+let BROWSE_CTX = null;
+let BROWSE_SOURCE = "college";
+let BROWSE_TYPE = "all";
+let BROWSE_SUBTYPE = "";
+let BROWSE_FILES = [];
+
+const BROWSE_SOURCES = [
+  { key:"college",  label:"学院目录" },
+  { key:"download", label:"QQ 下载" },
+  { key:"grad",     label:"研究生处" },
+  { key:"desktop",  label:"桌面" },
+];
+
+/** 从「各学院已收文件」点「＋ 添加文件」：打开弹窗，默认定位到该学院目录 */
 function openBrowseFor(taskId, college){
-  const sec = $("browseSec");
-  if(!sec) return;
-  sec.style.display = "";
-  renderBrowseSelects();
-  $("bTask").value = taskId || "";
-  renderBrowseSelects();
-  $("bCollege").value = college || "";
-  $("bSource").value = "college";
-  $("browseList").replaceChildren();
-  sec.scrollIntoView({behavior:"smooth", block:"center"});
-  browseFiles();
+  const task = (STATE.tasks || []).find(t => t.id === taskId);
+  BROWSE_CTX = { taskId, college, taskName: task ? task.name : "" };
+  BROWSE_SOURCE = "college";
+  BROWSE_TYPE = "all";
+  BROWSE_SUBTYPE = "";
+  BROWSE_FILES = [];
+  $("browseCtx").textContent = `${task ? task.name : "未命名任务"} · ${college}`;
+  renderBrowseQuick();
+  renderBrowseTypes();
+  $("browseMask").style.display = "flex";
+  browseModal("college");
 }
 
-/** 填充「浏览学院目录」的两个下拉框（每次 load 刷新一次，但保留用户已选的） */
-function renderBrowseSelects(){
-  const selT = $("bTask"), selC = $("bCollege");
-  const keepT = selT.value, keepC = selC.value;
+function closeBrowse(){
+  $("browseMask").style.display = "none";
+  BROWSE_CTX = null;
+  BROWSE_FILES = [];
+}
 
-  const tasks = (STATE.tasks || []);
-  selT.replaceChildren(new Option("— 选择任务 —", ""));
-  for(const t of tasks) selT.appendChild(new Option(t.name, t.id));
-  if(keepT && [...selT.options].some(o => o.value === keepT)) selT.value = keepT;
-
-  const keep2 = selC.value;
-  selC.replaceChildren(new Option("— 选择学院 —", ""));
-  // 优先列该任务的目标单位（十有八九就是要翻这些），再补上全部单位
-  const t = tasks.find(x => x.id === selT.value);
-  const targets = t ? (t.colleges || []).map(c => c.college) : [];
-  const all = (STATE.colleges || []).map(String);
-  const list = [...new Set([...targets, ...all])];
-  for(const c of list) selC.appendChild(new Option(c, c));
-  if((keepC || keep2) && [...selC.options].some(o => o.value === (keepC || keep2))){
-    selC.value = keepC || keep2;
+function renderBrowseQuick(){
+  const box = $("browseQuick");
+  box.replaceChildren();
+  for(const s of BROWSE_SOURCES){
+    const b = el("button", s.key === BROWSE_SOURCE ? "on" : "", s.label);
+    b.onclick = () => { BROWSE_SOURCE = s.key; renderBrowseQuick(); browseModal(s.key); };
+    box.appendChild(b);
   }
 }
 
-/** 列出所选学院归档目录里的文件 */
-async function browseFiles(){
-  const taskId = $("bTask").value;
-  const college = $("bCollege").value;
-  const source = $("bSource").value;
-  const box = $("browseList");
-  if(source === "college" && !college){ toast("请先选择学院"); return; }
-  box.replaceChildren(el("div","muted","读取目录…"));
-  const r = await api("/api/file/browse", {method:"POST",headers:{"Content-Type":"application/json"},
-    body: JSON.stringify({taskId, college, source, limit: 200})});
-  if(!r.ok){ box.replaceChildren(el("div","muted err","读取失败：" + (r.message || ""))); return; }
+/* ---- 类型筛选：类目、子类目、扩展名全部读 config/file-types.json ---- */
 
+function fileTypes(){
+  const cfg = STATE && STATE.fileTypes;
+  if(cfg && Array.isArray(cfg.groups) && cfg.groups.length) return cfg;
+  return { groups:[{ key:"all", label:"全部", all:true, extensions:[] }] };
+}
+function extOfFile(f){
+  const name = String((f && (f.fileName || f.filePath)) || "");
+  const m = /\.([a-z0-9]+)$/i.exec(name);
+  return m ? m[1].toLowerCase() : "";
+}
+function extList(v){
+  return (Array.isArray(v) ? v : [])
+    .map(x => String(x || "").replace(/^\./,"").toLowerCase())
+    .filter(Boolean);
+}
+function groupExtensions(g){
+  if(!g) return [];
+  const own = extList(g.extensions);
+  if(own.length) return own;
+  return (Array.isArray(g.children) ? g.children : []).flatMap(c => extList(c.extensions));
+}
+function declaredExtensions(){
+  const out = new Set();
+  for(const g of fileTypes().groups){
+    if(g.all || g.fallback) continue;
+    for(const e of groupExtensions(g)) out.add(e);
+    for(const c of (Array.isArray(g.children) ? g.children : [])) for(const e of extList(c.extensions)) out.add(e);
+  }
+  return out;
+}
+function activeTypeGroup(){
+  return fileTypes().groups.find(g => g.key === BROWSE_TYPE) || fileTypes().groups[0];
+}
+function typeMatch(f){
+  const g = activeTypeGroup();
+  if(!g || g.all) return true;
+  const ext = extOfFile(f);
+  if(g.fallback) return !declaredExtensions().has(ext);
+  const child = (g.children || []).find(c => c.key === BROWSE_SUBTYPE);
+  const target = child || g;
+  return extList(target.extensions).includes(ext);
+}
+function filteredBrowseFiles(){
+  return BROWSE_FILES.filter(typeMatch);
+}
+
+function renderBrowseTypes(){
+  const box = $("browseTypes");
   box.replaceChildren();
-  box.appendChild(el("div","muted",
-    "目录：" + r.dir + "　共 " + r.files.length + " 个文件（按修改时间从新到旧，最多 200 个）"));
-  if(!r.files.length){
-    box.appendChild(el("div","empty","这个来源目录里没有文件。"));
+  const groups = fileTypes().groups;
+  if(!groups.length) return;
+
+  const row = el("div","type-row");
+  row.appendChild(el("span","type-label","类型"));
+  for(const g of groups){
+    const b = el("button","type-chip" + (g.key === BROWSE_TYPE ? " on" : ""), g.label);
+    b.type = "button";
+    b.onclick = () => {
+      BROWSE_TYPE = g.key;
+      BROWSE_SUBTYPE = "";
+      renderBrowseTypes();
+      renderBrowseList();
+    };
+    row.appendChild(b);
+  }
+  box.appendChild(row);
+
+  const g = activeTypeGroup();
+  if(g && Array.isArray(g.children) && g.children.length){
+    const sub = el("div","type-row");
+    sub.appendChild(el("span","type-label","子类"));
+    const all = el("button","type-chip sub" + (!BROWSE_SUBTYPE ? " on" : ""), "全部");
+    all.type = "button";
+    all.onclick = () => { BROWSE_SUBTYPE = ""; renderBrowseTypes(); renderBrowseList(); };
+    sub.appendChild(all);
+    for(const c of g.children){
+      const b = el("button","type-chip sub" + (BROWSE_SUBTYPE === c.key ? " on" : ""), c.label || c.key);
+      b.type = "button";
+      b.onclick = () => { BROWSE_SUBTYPE = c.key; renderBrowseTypes(); renderBrowseList(); };
+      sub.appendChild(b);
+    }
+    box.appendChild(sub);
+  }
+}
+
+async function browseModal(source){
+  if(!BROWSE_CTX) return;
+  const { taskId, college } = BROWSE_CTX;
+  const box = $("browseModalList");
+  box.replaceChildren(el("div","bm-empty","读取目录…"));
+  $("browseDir").textContent = "…";
+  $("browseCount").textContent = "";
+  BROWSE_FILES = [];
+  renderBrowseTypes();
+  const r = await api("/api/file/browse", {method:"POST",headers:{"Content-Type":"application/json"},
+    body: JSON.stringify({taskId, college, source, limit: 500})});
+  if(!r.ok){
+    $("browseDir").textContent = "读取失败";
+    box.replaceChildren(el("div","bm-empty err","读取失败：" + (r.message || "")));
     return;
   }
+  $("browseDir").textContent = r.dir || "";
+  BROWSE_FILES = Array.isArray(r.files) ? r.files : [];
+  renderBrowseList();
+}
 
-  for(const f of r.files){
+function renderBrowseList(){
+  const box = $("browseModalList");
+  box.replaceChildren();
+  const all = BROWSE_FILES.length;
+  const files = filteredBrowseFiles();
+  $("browseCount").textContent = all === files.length
+    ? `共 ${all} 个文件`
+    : `当前类型 ${files.length} / 共 ${all} 个`;
+  if(!files.length){
+    box.appendChild(el("div","bm-empty",
+      all ? "当前类型没有文件，可以切到「全部」。" : "这个目录里没有文件。可以切到上面的快捷入口找找。"));
+    return;
+  }
+  for(const f of files){
     const row = el("div","frow");
     const nameWrap = el("div","fname");
     nameWrap.appendChild(document.createTextNode((f.isTable ? "📊 " : "📎 ") + f.fileName));
@@ -1562,28 +1783,36 @@ async function browseFiles(){
     meta.textContent = [fmtSize(f.size), fmtTime(f.at)].filter(Boolean).join(" · ");
     row.appendChild(meta);
 
-    // 看内容：交给系统默认程序
-    const bOpen = el("button","sm","打开");
-    bOpen.title = "用系统默认程序打开这个文件";
+    const bOpen = el("button","btn-loc","定位");
+    bOpen.title = "在资源管理器中定位这个文件";
     bOpen.onclick = () => act("/api/file/reveal", { filePath: f.filePath }, "已在资源管理器中定位");
     row.appendChild(bOpen);
 
     if(f.claimed){
       row.appendChild(el("span","pill ok","已收"));
     } else {
-      const bAdd = el("button","sm primary","收进来");
-      bAdd.title = taskId ? "登记为该任务 / 该学院的已收文件" : "请先在左边选择任务";
+      const bAdd = el("button","btn-add","收进来");
       bAdd.onclick = async () => {
-        if(!taskId){ toast("请先选择任务"); return; }
         const rr = await api("/api/file/assign", {method:"POST",headers:{"Content-Type":"application/json"},
-          body: JSON.stringify({taskId, college, filePath: f.filePath})});
-        toast(rr.message);
-        if(rr.ok){ load(); browseFiles(); }
+          body: JSON.stringify({taskId:BROWSE_CTX.taskId, college:BROWSE_CTX.college, filePath: f.filePath})});
+        toast(rr.message, rr.ok ? "ok" : "err");
+        if(rr.ok){ await load(); browseModal(BROWSE_SOURCE); }
       };
       row.appendChild(bAdd);
     }
     box.appendChild(row);
   }
+}
+
+$("browseClose").onclick = closeBrowse;
+$("browseMask").onclick = (e) => { if(e.target === $("browseMask")) closeBrowse(); };
+document.addEventListener("keydown", (e) => { if(e.key === "Escape") closeBrowse(); });
+
+/* ---- 刷新：先扫描新文件，再读状态 ---- */
+async function refreshAll(){
+  const r = await api("/api/rescan", {method:"POST",headers:{"Content-Type":"application/json"}, body:"{}"});
+  if(r.ok && r.claimed) toast(`发现并识别 ${r.claimed} 个新文件`, "ok", 4000);
+  await load();
 }
 
 /** 按当前视图调整页面：标题、导航链接、表格/文件专属区块 */
@@ -1596,7 +1825,6 @@ function applyMode(){
 
   $("tableOnly").style.display = IS_FILE ? "none" : "";
   $("fileOnly").style.display = IS_FILE ? "" : "none";
-  $("browseSec").style.display = "";
   $("newTaskTitle").textContent = IS_FILE ? "新建文件收集任务" : "新建收集任务";
   $("fAutoText").textContent = IS_FILE ? "收齐后自动归集" : "收齐后自动汇总";
 }
@@ -1622,13 +1850,13 @@ async function load(){
   if(w && w.ok) STATE.workbenchTasks = w.tasks || [];
   // 注意渲染顺序：已收清单在待确认之前，保持"已收 → 待处理"的阅读流
   renderTasks(); renderArchived(); renderCollected(); renderPending(); renderIgnored();
-  renderColleges(); renderConfig(); renderBrowseSelects(); renderWorkbenchSelect();
+  renderColleges(); renderConfig(); renderWorkbenchSelect();
   $("hdrTime").textContent = "刷新于 " + new Date().toLocaleTimeString("zh-CN");
 }
 
 /* ---------------- 事件绑定 ---------------- */
 
-$("btnRefresh").onclick = load;
+$("btnRefresh").onclick = refreshAll;
 $("btnCreate").onclick = doCreate;
 $("btnSaveCfg").onclick = doSaveCfg;
 $("fWorkbench").onchange = () => {
@@ -1731,27 +1959,8 @@ for(const id of ["fTitleRows", "fHeaderRow", "fSignatureRows"]){
 /* ---- 按视图切换（表格收集 / 文件收集）---- */
 applyMode();
 
-/* ---- 文件收集：浏览学院目录 ---- */
-$("btnBrowse").onclick = browseFiles;
-$("bTask").onchange = () => { renderBrowseSelects(); $("browseList").replaceChildren(); };
-$("bCollege").onchange = () => { $("browseList").replaceChildren(); };
-$("bSource").onchange = () => { $("browseList").replaceChildren(); };
-$("btnAssignPath").onclick = async () => {
-  const taskId = $("bTask").value, college = $("bCollege").value;
-  const filePath = ($("bFilePath").value || "").trim();
-  if(!taskId){ toast("请先选择任务"); return; }
-  if(!college){ toast("请先选择学院"); return; }
-  if(!filePath){ toast("请粘贴完整文件路径"); return; }
-  const r = await api("/api/file/assign", {method:"POST",headers:{"Content-Type":"application/json"},
-    body: JSON.stringify({taskId, college, filePath})});
-  toast(r.message, r.ok ? "ok" : "err", 4000);
-  if(r.ok){ $("bFilePath").value = ""; load(); }
-};
-
 load();
 setInterval(load, 6000);
 </script>
 </body>
 </html>
-
-

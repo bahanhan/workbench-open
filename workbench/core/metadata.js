@@ -265,37 +265,63 @@ function getPublishChannels(app) {
   })).filter(c => c.id && c.label)
 }
 
-/** 候选学院：只读 config/contacts.xlsx 的 user sheet；本体行按 ownerUsers 标记 */
+/**
+ * 候选单位：唯一来源是 config/contacts.xlsx 的 units 工作表。
+ *   · units 表「是否候选=否」的单位不进矩阵、不进收集器可选单位
+ *   · 「是否默认参选=是」的新任务自动勾选；否的只加载不参与
+ *   · 联系人 QQ/姓名仍从 user 表按 units 的正式名或别名匹配
+ */
 function getCollegeCandidates(app) {
   const rowReader = require('../../scripts/lib/xlsx-reader')
+  const { readUnits } = require('../../scripts/lib/unit-roster')
   const p = path.join(app.projectRoot, app.contactsFile)
-  const rows = rowReader.readSheetRows(p)
+  const roster = readUnits(p)
+  const rows = rowReader.readSheetRows(p, 'user')
   const head = rows[0] || []
   const iCollege = head.findIndex(h => String(h).includes('学院'))
   const iQQ = head.findIndex(h => String(h).includes('负责人QQ') || String(h).includes('QQ'))
   const iName = head.findIndex(h => String(h).includes('负责人姓名'))
-  const iOrder = head.findIndex(h => String(h).includes('发信顺序'))
+  if (iCollege < 0) throw new Error(`contacts user 表缺少“学院”列：${p}`)
+
   let owners = []
   try {
     const s = JSON.parse(fs.readFileSync(path.join(app.projectRoot, 'config/settings.json'), 'utf8'))
     owners = (s.ownerUsers || []).map(String)
   } catch { /* 读不到就按非本体处理 */ }
-  const seen = new Set()
-  const out = []
-  for (const r of rows.slice(1)) {
-    const college = String(r[iCollege] || '').trim()
-    if (!college || seen.has(college)) continue
-    seen.add(college)
-    const qq = String(r[iQQ] || '').trim()
-    const isSelf = owners.length > 0 && owners.includes(qq)
-    // contacts.xlsx 里既有学院也有职能部门；候选默认只加载学院，部门保留供特殊任务使用
-    const kind = isSelf ? 'self' : (/学院$/.test(college) ? 'college' : 'department')
-    out.push({
-      college, qq, contact: String(r[iName] || '').trim(),
-      order: Number(r[iOrder]) || 0, isSelf, kind
-    })
+
+  const contacts = new Map()
+  for (let r = 1; r < rows.length; r++) {
+    const row = rows[r] || []
+    const raw = String(row[iCollege] ?? '').trim()
+    if (!raw) continue
+    const canonical = roster.resolve(raw)
+    let c = contacts.get(canonical)
+    if (!c) {
+      c = { qq: '', contact: '' }
+      contacts.set(canonical, c)
+    }
+    const qq = iQQ < 0 ? '' : String(row[iQQ] ?? '').trim()
+    const name = iName < 0 ? '' : String(row[iName] ?? '').trim()
+    if (!c.qq && qq) c.qq = qq
+    if (!c.contact && name) c.contact = name
   }
-  return out
+
+  return roster.units.map(u => {
+    const c = contacts.get(u.college) || { qq: '', contact: '' }
+    const isSelf = owners.length > 0 && !!c.qq && owners.includes(c.qq)
+    return {
+      college: u.college,
+      qq: c.qq,
+      contact: c.contact,
+      order: u.order,
+      category: u.category,
+      aliases: u.aliases.slice(),
+      isSelf,
+      isCandidate: u.isCandidate,
+      isDefault: u.isDefault,
+      kind: isSelf ? 'self' : (u.category === '学院' ? 'college' : 'department'),
+    }
+  })
 }
 
 function metaPayload(db, app) {

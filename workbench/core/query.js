@@ -163,7 +163,7 @@ function searchTerms(q = {}) {
     if (Array.isArray(v)) { v.forEach(push); return }
     const s = String(v === undefined || v === null ? '' : v).trim()
     if (!s) return
-    // 允许 qs=["26","示例D"] 这种 JSON 数组写法（curl / 脚本里方便）
+    // 允许 qs=["26","电气"] 这种 JSON 数组写法（curl / 脚本里方便）
     if (s.startsWith('[')) {
       try { const j = JSON.parse(s); if (Array.isArray(j)) { j.forEach(push); return } } catch { /* 不是 JSON 就当普通词 */ }
     }
@@ -245,7 +245,7 @@ function runView(db, spec = {}, q = {}) {
   if (spec.match_state) { where.push('match_state=?'); params.push(String(spec.match_state)) }
   const gaps = dataGaps(db, entityType, collectFields(spec.filters || q.filters))
   if (kind === 'pivot') {
-    const groupCode = String(spec.group_by || 'grade_band')
+    const groupCode = String(spec.group_by || 'grade')
     const expr = fieldExpr(db, entityType, groupCode)
     const labelExpr = `COALESCE(NULLIF(${expr}, ''), '（未填）')`
     const gg = dataGaps(db, entityType, [groupCode])
@@ -309,12 +309,12 @@ const VIEW_SEED = [
     id: 'view-on-leave', name: '休学 / 未报到 / 退学学生', entity_type: 'student', kind: 'filter',
     spec: {
       filters: { any: [{ field: 'status', op: 'eq', value: 'leave' }, { field: 'status', op: 'eq', value: 'not_reported' }, { field: 'status', op: 'eq', value: 'withdrawn' }] },
-      columns: ['biz_key', 'display_name', 'college', 'status', 'grade_band'], limit: 500
+      columns: ['biz_key', 'display_name', 'college', 'status', 'grade'], limit: 500
     }, is_pinned: 1, sort_order: 20
   },
   {
-    id: 'view-grade-band', name: '各学年段学生数', entity_type: 'student', kind: 'pivot',
-    spec: { group_by: 'grade_band', split_by: 'status' }, is_pinned: 1, sort_order: 30
+    id: 'view-grade-band', name: '各年级学生数', entity_type: 'student', kind: 'pivot',
+    spec: { group_by: 'grade', split_by: 'status' }, is_pinned: 1, sort_order: 30
   },
   {
     id: 'view-college-count', name: '各学院学生数', entity_type: 'student', kind: 'pivot',
@@ -564,7 +564,7 @@ function countEntities(db, entityType, opts = {}) {
 
 /**
  * 某个字段「现在真的有哪几个值、各多少人」—— 新建总览卡时用来做值下拉，
- * 不用用户自己猜值怎么拼写（学院写「示例D」还是「示例D学院」）。
+ * 不用用户自己猜值怎么拼写（学院写「电气」还是「示例D学院」）。
  */
 function fieldValues(db, entityType, code, limit = 200) {
   const et = String(entityType || 'student')
@@ -619,13 +619,13 @@ function statsCards(db, app) {
       drill = { entity_type: c.entity_type || 'student', filters }
     } else if (c.metric === 'pivot') {
       const et = c.entity_type || 'student'
-      const expr = fieldExpr(db, et, c.group_by || 'grade_band')
+      const expr = fieldExpr(db, et, c.group_by || 'grade')
       const labelExpr = `COALESCE(NULLIF(${expr}, ''), '（未填）')`
       rows = dbx.all(db, `SELECT ${labelExpr} label, count(*) value FROM entities WHERE type=? GROUP BY ${labelExpr} ORDER BY value DESC`, et)
       value = rows.reduce((n, r) => n + Number(r.value), 0)
     } else if (c.metric === 'pivot_split') {
       const et = c.entity_type || 'student'
-      const gExpr = fieldExpr(db, et, c.group_by || 'grade_band')
+      const gExpr = fieldExpr(db, et, c.group_by || 'grade')
       const gLabel = `COALESCE(NULLIF(${gExpr}, ''), '（未填）')`
       const splitCode = String(c.split_by || 'status')
       const sExpr = fieldExpr(db, et, splitCode)
@@ -646,7 +646,7 @@ function statsCards(db, app) {
       if (rows.some(r => r.cells.__unknown__)) cols.push({ code: '__unknown__', label: '未填' })
       return {
         key: c.key, label: c.label, hint: c.hint || '', metric: c.metric,
-        value, rows, sub: '', tone: c.tone || '', group_by: c.group_by || 'grade_band',
+        value, rows, sub: '', tone: c.tone || '', group_by: c.group_by || 'grade',
         split: { code: splitCode, items: cols.length ? cols : [{ code: '__unknown__', label: '未填' }] }
       }
     }

@@ -25,6 +25,19 @@ function state(db) {
 
 const BASE_CODES = new Set(['biz_key', 'display_name', 'college', 'status', 'match_state'])
 
+/** 状态中英双向映射：镜像输出中文标签，回改时统一成库里的码值 */
+function statusCodeMap(db) {
+  const map = new Map()
+  try {
+    for (const r of dbx.all(db, "SELECT code,label FROM dicts WHERE enabled=1 AND kind IN ('student_status','teacher_status')")) {
+      if (!r.code) continue
+      map.set(String(r.code), String(r.code))
+      if (r.label) map.set(String(r.label).trim(), String(r.code))
+    }
+  } catch { /* 老库没有 dicts 时只认码值 */ }
+  return map
+}
+
 /** 某类型的「中文表头 → 字段代码」映射 */
 function labelMap(db, type) {
   const defs = query.fieldOptions(db, type)
@@ -73,6 +86,7 @@ function check(app, db) {
     if (!rows.length) { out.by_type[t.type] = stat; continue }
     const headers = (rows[0] || []).map(String)
     const l2c = labelMap(db, t.type)
+    const statusMap = statusCodeMap(db)
     const mirrorMap = new Map()
     for (let i = 1; i < rows.length; i++) {
       const r = rows[i] || []
@@ -107,7 +121,8 @@ function check(app, db) {
       headers.forEach((label, ci) => {
         const code = l2c.get(label)
         if (!code || code === 'biz_key' || code === 'match_state') return
-        const mv = String(mr[ci] === undefined || mr[ci] === null ? '' : mr[ci]).trim()
+        let mv = String(mr[ci] === undefined || mr[ci] === null ? '' : mr[ci]).trim()
+        if (code === 'status') mv = statusMap.get(mv) || mv
         const dv = String(BASE_CODES.has(code) ? (e[code] || '') : (d[code] || '')).trim()
         if (mv !== dv) {
           out.diffs.push({
@@ -141,12 +156,17 @@ function check(app, db) {
 function reconcile(app, db, { selections = [], dry_run = true, actor = 'user' } = {}) {
   const report = check(app, db)
   const valid = new Map((report.diffs || []).map(d => [`${d.type || 'student'}|${d.biz_key}|${d.field}`, d]))
+  const statusMap = statusCodeMap(db)
   const picked = []
   for (const s of selections) {
     const type = s.type || 'student'
     const d = valid.get(`${type}|${s.biz_key}|${s.field}`)
     if (!d) continue
-    if (s.decision === 'mirror') picked.push({ ...d, value: s.value !== undefined ? String(s.value) : d.mirror_value })
+    if (s.decision === 'mirror') {
+      let value = s.value !== undefined ? String(s.value) : d.mirror_value
+      if (d.field === 'status') value = statusMap.get(value.trim()) || value
+      picked.push({ ...d, value })
+    }
   }
   if (dry_run) {
     return { ok: true, dry_run: true, would_apply: picked.length,

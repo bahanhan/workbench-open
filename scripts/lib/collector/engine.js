@@ -142,6 +142,14 @@ class CollectorEngine {
     this.notify = notifier || null
   }
 
+  /** units 表是唯一单位顺序源；每次排序前先让 Contacts 把最新顺序注入 college-order。 */
+  orderedColleges(list) {
+    try {
+      if (this.contacts && typeof this.contacts.units === 'function') this.contacts.units()
+    } catch { /* 联系人表暂时读不到时保留上一次顺序 */ }
+    return sortColleges(list || [])
+  }
+
   /** 该任务是不是「文件收集」任务（见 Store.isFileTask）。 */
   isFileTask(task) {
     return typeof this.store.isFileTask === 'function'
@@ -373,6 +381,14 @@ class CollectorEngine {
     // ⚠️ 这里**不再**因为"不是表格"就直接跳过：文件收集任务要收的就是
     //    zip/rar/docx/照片这些非表格文件。是否认领由下面的分支决定。
     const fileName = info.fileName || path.basename(filePath)
+
+    // 任务自己生成的汇总稿：不再作为任何学院的“提交”收进来，
+    // 否则会复制到学院子目录，形成“汇总的汇总”。
+    const aggregateOwner = this.store.listTasks({ activeOnly: true })
+      .find((t) => typeof this.store.isAggregateArtifact === 'function' && this.store.isAggregateArtifact(t, filePath))
+    if (aggregateOwner) {
+      return { handled: false, reason: 'aggregate-artifact', taskId: aggregateOwner.id, task: aggregateOwner.name }
+    }
 
     // 用户已明确忽略过的文件：直接跳过，**不再进待确认**。
     // 这是"忽略过的表格反复出现"的修复点之一。
@@ -625,7 +641,7 @@ class CollectorEngine {
    * @param {number} [opts.perCollegeLimit] 每个学院最多看几个候选文件
    * @returns {Promise<Array>} 本次新认领的记录
    */
-  async reconcile({ archiveRoot, taskId = null, perCollegeLimit = 50 } = {}) {
+  async reconcile({ archiveRoot, taskId = null, perCollegeLimit = 50, includeSubmitted = false } = {}) {
     const out = []
     if (!archiveRoot) return out
     const tasks = this.store.listTasks({ activeOnly: true }).filter((t) => !taskId || t.id === taskId)
@@ -644,10 +660,17 @@ class CollectorEngine {
 
     for (const task of tasks) {
       // 只看任务建立之后落盘的文件，避免把历史文件反复翻出来
-      const since = Date.parse(task.createdAt || '') || 0
-      for (const college of sortColleges(task.colleges || [])) {
+      const taskSince = Date.parse(task.createdAt || '') || 0
+      for (const college of this.orderedColleges(task.colleges || [])) {
         const p = this.store.getProgress(task, { create: false })
-        if (p?.colleges?.[college]?.status === 'submitted') continue
+        const st = p?.colleges?.[college]
+        // 默认对账只补“还没交”的学院（监听器启动时的历史回填）。
+        // 常驻扫描（includeSubmitted=true）还要盯已交学院之后新落盘的文件，
+        // 否则学院交了旧版、又下载一版新的，收集器会一直当没看见。
+        if (st?.status === 'submitted' && !includeSubmitted) continue
+        const since = st?.status === 'submitted'
+          ? Math.max(taskSince, (Date.parse(st.at || '') || 0) + 1)
+          : taskSince
 
         // 文件收集任务要对账**任意文件**（zip/rar/照片）；表格任务仍只看表格。
         const files = this.isFileTask(task)
@@ -771,10 +794,10 @@ class CollectorEngine {
     const files = []
 
     // ⚠️ **学院顺序 = task.colleges 的数组顺序**，汇总表里就按这个顺序逐学院排下去。
-    //    用户要求合并顺序可调（默认：示例A→示例B→示例C→示例D→示例E→示例F→示例I），
+    //    用户要求合并顺序可调（默认：机械→汽车→电气→光电→计信→化工），
     //    界面上调整顺序实际就是重排 task.colleges（见 Store.setCollegeOrder）。
     //    这里不做二次排序，保证"界面看到的顺序"就是"汇总表里的顺序"。
-    for (const college of sortColleges(task.colleges || [])) {
+    for (const college of this.orderedColleges(task.colleges || [])) {
       const st = p.colleges[college]
       if (!st || st.status !== 'submitted') continue
 
@@ -889,7 +912,7 @@ class CollectorEngine {
     const entries = []
     const missingColleges = []
 
-    for (const college of sortColleges(task.colleges || [])) {
+    for (const college of this.orderedColleges(task.colleges || [])) {
       const st = p.colleges[college]
       if (!st || st.status !== 'submitted') {
         missingColleges.push(college)

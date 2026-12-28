@@ -19,6 +19,9 @@ const DEFAULTS = {
   // --- 路径（相对路径按 rootDir 解析）---
   contactsPath: 'config/contacts.xlsx',
   whitelistPath: 'config/whitelist.json',
+  // 文件浏览器的快速筛选类目（表格/文字/PDF/图片/压缩包…）
+  // 新增类目或子类目只改这份 JSON，不要再写死到前端。
+  fileTypesPath: 'config/file-types.json',
 
   // 白名单来源：contacts = 直接从 contacts.xlsx 推导（推荐，只维护一个文件）
   //             file     = 用独立的 whitelist.json
@@ -155,7 +158,7 @@ const DEFAULTS = {
   logLevel: 'info',
 }
 
-const PATH_KEYS = ['contactsPath', 'whitelistPath', 'contactsSyncStatePath', 'archiveRoot', 'logRoot', 'taskRoot', 'reportRoot', 'lastProcessedFile', 'collectorDir', 'qqMcpRunJs', 'qqDownloadRoot', 'qqDownloadDoneDir', 'qqPicRoot', 'runtimeDir']
+const PATH_KEYS = ['contactsPath', 'whitelistPath', 'fileTypesPath', 'contactsSyncStatePath', 'archiveRoot', 'logRoot', 'taskRoot', 'reportRoot', 'lastProcessedFile', 'collectorDir', 'qqMcpRunJs', 'qqDownloadRoot', 'qqDownloadDoneDir', 'qqPicRoot', 'runtimeDir']
 
 function readJson(file, label) {
   try {
@@ -221,4 +224,3 @@ function loadConfig(opts = {}) {
 }
 
 module.exports = { loadConfig, DEFAULTS, PATH_KEYS }
-

@@ -18,6 +18,7 @@
 
 const http = require('node:http')
 const fs = require('node:fs')
+const os = require('node:os')
 const path = require('node:path')
 
 const { loadConfig } = require('./lib/config')
@@ -26,7 +27,7 @@ const { Store } = require('./lib/collector/store')
 const { CollectorEngine, browseCollegeFiles } = require('./lib/collector/engine')
 const { sortColleges } = require('./lib/college-order')
 const { listWorkbenchTasks, getWorkbenchTask, bindCollectorTask } = require('./lib/collector/workbench-link')
-const { readHeaderRow, previewHeaderRows, parseHeaderRowSpec, parseRowSpecList, detectTitleRows, detectSignatureRows, resolveHeaderRow } = require('./lib/collector/aggregate')
+const { readHeaderRow, previewHeaderRows, parseHeaderRowSpec, parseRowSpecList, detectTitleRows, detectSignatureRows, resolveHeaderRow, checkHeaderRowChoice } = require('./lib/collector/aggregate')
 const { readSheetRows } = require('./lib/xlsx-reader')
 const { fingerprintOf } = require('./lib/collector/fingerprint')
 
@@ -62,9 +63,30 @@ function readAllRows(file) {
   }
 }
 
+/**
+ * 文件浏览器的快速筛选类目。
+ *
+ * 类目、扩展名、子类目全部来自 config/file-types.json：
+ * 以后加「PPT / 视频 / 压缩包」只改配置，不改前端；缺文件时只保留「全部」。
+ */
+function readFileTypes(file, log = () => {}) {
+  try {
+    const raw = JSON.parse(fs.readFileSync(file, 'utf8'))
+    const groups = Array.isArray(raw.groups) ? raw.groups.filter(g => g && g.key && g.label) : []
+    if (!groups.length) throw new Error('groups 为空')
+    return { version: raw.version || 1, source: file, groups }
+  } catch (err) {
+    log('warn', `文件类型配置读取失败，回退为「全部」：${err.message}`)
+    return {
+      version: 1,
+      source: file,
+      groups: [{ key: 'all', label: '全部', all: true, extensions: [] }],
+    }
+  }
+}
+
 /** 文件名关键词：数组或「逗号/空格分隔的字符串」→ 去重后的数组 */
-function parseKeywords(raw) {
-  const list = Array.isArray(raw) ? raw : String(raw || '').split(/[,，;；\s]+/)
+function parseKeywords(raw) {  const list = Array.isArray(raw) ? raw : String(raw || '').split(/[,，;；\s]+/)
   const seen = new Set()
   const out = []
   for (const k of list) {
@@ -188,6 +210,61 @@ async function main() {
   }
   const engine = new CollectorEngine({ store, contacts, logger, notifier })
 
+  // ---- 常驻扫描：新文件落进 QQ_files 后自动识别 ----
+  //
+  // 以前只在“归档出口”或监听器启动时喂文件：
+  // 用户直接下载到 QQ_files/<学院>/ 的文件没人触发，收集器看起来像死了。
+  // 这里做两层兜底：目录变化即时触发 + 15 秒定时对账。
+  const desktopRoot = () => {
+    const a = path.join(os.homedir(), 'Desktop')
+    const b = path.join(os.homedir(), 'OneDrive', 'Desktop')
+    return fs.existsSync(a) ? a : fs.existsSync(b) ? b : a
+  }
+
+  let rescanPromise = null
+  const rescanArchive = (label = '定时') => {
+    if (rescanPromise) return rescanPromise
+    rescanPromise = (async () => {
+      store.reload()
+      const details = await engine.reconcile({
+        archiveRoot: cfg.settings.archiveRoot,
+        includeSubmitted: true,
+        perCollegeLimit: 80,
+      })
+      const fresh = details.filter((d) => d.file && !d.duplicate)
+      if (fresh.length) {
+        logger('info', `自动对账（${label}）：补认领 ${fresh.length} 个文件`)
+        for (const d of fresh) logger('info', `   ${d.college} → 「${d.task}」：${path.basename(d.file)}`)
+      }
+      return { ok: true, claimed: fresh.length, details }
+    })()
+      .catch((err) => {
+        logger('warn', `自动对账（${label}）失败：${err.message}`)
+        return { ok: false, claimed: 0, message: err.message }
+      })
+      .finally(() => { rescanPromise = null })
+    return rescanPromise
+  }
+
+  let watchTimer = null
+  const scheduleScan = () => {
+    if (watchTimer) clearTimeout(watchTimer)
+    watchTimer = setTimeout(() => { watchTimer = null; rescanArchive('监听目录') }, 1200)
+  }
+  try {
+    const watcher = fs.watch(cfg.settings.archiveRoot, { recursive: true }, (event, filename) => {
+      if (!filename) return
+      // 只关心落进来的文件；目录改名/删除也会触发，统一做一次轻量对账即可
+      scheduleScan()
+    })
+    watcher.on('error', (err) => logger('warn', `目录监听异常，定时扫描继续兜底：${err.message}`))
+    logger('info', `监听目录已开启：${cfg.settings.archiveRoot}`)
+  } catch (err) {
+    logger('warn', `目录监听开启失败，退回定时扫描：${err.message}`)
+  }
+  setInterval(() => rescanArchive('定时'), 15000)
+
+
   const server = http.createServer(async (req, res) => {
     const url = new URL(req.url, `http://${req.headers.host || '127.0.0.1'}`)
     const p = url.pathname
@@ -227,7 +304,12 @@ async function main() {
           if (!buf.length) return json(res, { ok: false, message: '样表内容为空' }, 400)
           if (buf.length > MAX_UPLOAD) return json(res, { ok: false, message: '样表过大' }, 400)
           fs.mkdirSync(store.samplesDir, { recursive: true })
-          tmp = path.join(store.samplesDir, `.preview-${Date.now()}-${process.pid}.xlsx`)
+          // ⚠️ 临时文件必须保留真实后缀：.xls 是 BIFF 二进制，靠后缀触发 Excel COM 转换；
+          //    以前一律存成 .xlsx，xls 样表会被当成 ZIP 打开 → “预览失败 / 解析失败”。
+          const nameExt = path.extname(String(body.sampleName || '')).toLowerCase()
+          const isZip = buf.length >= 2 && buf[0] === 0x50 && buf[1] === 0x4b
+          const sampleExt = isZip ? '.xlsx' : (nameExt === '.xls' ? '.xls' : '.xlsx')
+          tmp = path.join(store.samplesDir, `.preview-${Date.now()}-${process.pid}${sampleExt}`)
           fs.writeFileSync(tmp, buf)
           file = tmp
         } else {
@@ -255,9 +337,14 @@ async function main() {
 
           let titleIdx = -1
           let signIdx = []
+          let headerRowHint = ''
           try {
             let allRows = readAllRows(file)
             const headerIdx = pv.resolvedIndex
+            const choice = checkHeaderRowChoice(allRows, spec)
+            if (!choice.ok) {
+              headerRowHint = '⚠ ' + choice.message + (choice.suggestedRow ? ` 建议改成第 ${choice.suggestedRow} 行。` : '')
+            }
             if (headerIdx >= 0) {
               const tSpec = parseRowSpecList(titleSpec)
               const sSpec = parseRowSpecList(signSpec)
@@ -282,6 +369,8 @@ async function main() {
             // 给界面直接可用的 1 基行号
             autoRow: pv.autoIndex + 1,
             resolvedRow: pv.resolvedIndex + 1,
+            // 选的这一行像不像表头（像盖章/签字栏时给提示）
+            headerRowHint,
             header: pv.resolvedIndex >= 0 ? pv.rows[pv.resolvedIndex] || [] : [],
             // 标题行 / 签名栏（1 基行号数组）
             titleRows: (Array.isArray(titleIdx) ? titleIdx : []).map((i) => i + 1),
@@ -297,14 +386,19 @@ async function main() {
       // ---- 状态 ----
       if (req.method === 'GET' && p === '/api/state') {
         store.reload()
+        // 2026-12-04：默认参选单位跟 contacts.xlsx 的 units 表走；表里没标时回退到本地配置。
+        const contactDefaults = contacts.defaultUnits ? contacts.defaultUnits() : []
+        const defaultColleges = sortColleges(contactDefaults.length ? contactDefaults : (store.config.defaultColleges || []))
         return json(res, {
           ok: true,
+          // 文件浏览器的类型筛选配置（来自 config/file-types.json，随时改随时生效）
+          fileTypes: readFileTypes(cfg.settings.fileTypesPath, logger),
           config: {
             threshold: store.config.threshold,
             outputDir: store.config.outputDir,
             autoAggregate: store.config.autoAggregate !== false,
             notifyEnabled: store.config.notify?.enabled !== false,
-            defaultColleges: store.config.defaultColleges || [],
+            defaultColleges,
             extraColumns: store.config.extraColumns,
             absOutputDir: store.absOutputDir,
             // 任务资料夹设置（界面可改）
@@ -313,8 +407,8 @@ async function main() {
             taskFolderMode: store.config.taskFolderMode,
             aggregateIntoTasksFolder: store.config.aggregateIntoTasksFolder !== false,
           },
-          // 可用学院：联系人表推导 ∪ 默认学院
-          colleges: sortColleges([...new Set([...store.collegesFromContacts(contacts), ...(store.config.defaultColleges || [])])]),
+          // 可用学院：units 表候选单位（含无 QQ 的部门/新单位）∪ 默认单位
+          colleges: sortColleges([...new Set([...store.collegesFromContacts(contacts), ...defaultColleges])]),
           // tasks = 活跃任务（未归档）；archivedTasks = 归档区。
           // 归档任务不再进任务列表，也不再参与"各学院已收文件"。
           tasks: store.listTasks({ scope: 'active' }).map((t) => taskView(store, engine, t)),
@@ -323,6 +417,12 @@ async function main() {
           ignored: store.listIgnored(),
           archiveRoot: cfg.settings.archiveRoot,
         })
+      }
+
+      // ---- 手动触发一次扫描（页面「刷新」用：新下载的文件立刻识别，不必等定时） ----
+      if (req.method === 'POST' && p === '/api/rescan') {
+        const r = await rescanArchive('手动刷新')
+        return json(res, r)
       }
 
       if (req.method === 'GET' && p === '/api/workbench/tasks') {
@@ -408,6 +508,7 @@ async function main() {
 
         let header
         const spec = parseHeaderRowSpec(body.headerRow)
+        const sampleRows = readAllRows(dest)
         try {
           header = readHeaderRow(dest, undefined, spec)
         } catch { header = [] }
@@ -419,12 +520,22 @@ async function main() {
             message: `读不到样表表头：${where}没有内容。请用「表头预览」确认表头在第几行，再指定。`,
           }, 400)
         }
+        // 钉的表头行像「盖章/签字栏」或格子数明显偏少 → 拒收。
+        // 事故：寒假留校统计把第 2 行（学院盖章/负责人签字）钉成表头，之后所有学院交回的表都认领不了。
+        const rowChoice = checkHeaderRowChoice(sampleRows, spec)
+        if (!rowChoice.ok) {
+          fs.rmSync(dest, { force: true })
+          return json(res, {
+            ok: false,
+            message: `表头行选错了：${rowChoice.message}` +
+              (rowChoice.suggestedRow ? `请把「表头行」改成 ${rowChoice.suggestedRow} 再创建。` : ''),
+          }, 400)
+        }
 
         // ⚠️ 「自动」也要✍️**落成具体行号**再存。
         //    以前存的是字符串 'auto'，界面显示的永远是"自动"，用户看不到
         //    到底识别成了第几行，也没法在此基础上微调。现在把识别结果钉下来，
         //    界面上直接显示"第 2 行"，想改就在这个数上改。
-        const sampleRows = readAllRows(dest)
         const resolvedHeaderIdx = resolveHeaderRow(sampleRows, { spec }).index
         const headerRowPinned = resolvedHeaderIdx >= 0 ? resolvedHeaderIdx + 1 : 'auto'
 
@@ -666,6 +777,15 @@ async function main() {
             const where = typeof spec === 'number' ? `第 ${spec + 1} 行` : '自动识别的行'
             return json(res, { ok: false, message: `样表${where}读不到内容，未改动。请先用「表头预览」确认。` }, 400)
           }
+          // 同创建：钉到「盖章/签字栏」或格子明显偏少的行 → 拒绝，防止基准列名变成签名标签
+          const rowChoice = checkHeaderRowChoice(readAllRows(sample), spec)
+          if (!rowChoice.ok) {
+            return json(res, {
+              ok: false,
+              message: `未改动：${rowChoice.message}` +
+                (rowChoice.suggestedRow ? `表头行应改成第 ${rowChoice.suggestedRow} 行。` : ''),
+            }, 400)
+          }
           task.headerRow = typeof spec === 'number' ? spec + 1 : 'auto'
           task.header = header
           task.fingerprint = fingerprintOf(header)
@@ -766,14 +886,19 @@ async function main() {
         const filePath = String(body.filePath || '')
         if (!college || !filePath) return json(res, { ok: false, message: '缺少学院或文件' }, 400)
 
-        const r = store.removeSubmission(task.id, college, filePath)
+        const r = store.removeSubmission(task.id, college, filePath, {
+          deleteCopy: body.delete_copy === true || body.delete_copy === 1,
+        })
         if (!r.ok) return json(res, { ok: false, message: r.reason || '移除失败' }, 400)
-        logger('info', `GUI 移除已收文件：「${task.name}」/${college} ← ${path.basename(filePath)}（剩 ${r.remaining} 份）`)
+        logger('info', `GUI 移除已收文件：「${task.name}」/${college} ← ${path.basename(filePath)}（剩 ${r.remaining} 份${r.copyDeleted ? '，已删任务资料夹副本' : ''}）`)
         return json(res, {
           ok: true,
-          message: r.remaining > 0
+          message: (r.remaining > 0
             ? `已移除，该学院还剩 ${r.remaining} 份`
-            : '已移除，该学院退回「未提交」',
+            : '已移除，该学院退回「未提交」') + (r.copyDeleted ? '；任务资料夹副本已删除' : '') +
+            (r.copyError ? `（${r.copyError}）` : ''),
+          copyDeleted: !!r.copyDeleted,
+          copyError: r.copyError || '',
           task: taskView(store, engine, task),
         })
       }
@@ -793,6 +918,13 @@ async function main() {
         let sub = college
         if (source === 'download') {
           root = cfg.settings.qqDownloadRoot
+          sub = ''
+        } else if (source === 'grad') {
+          // 研究生处：分发文件、任务资料夹都在这棵树下
+          root = path.join(cfg.settings.archiveRoot, '研究生处')
+          sub = ''
+        } else if (source === 'desktop') {
+          root = desktopRoot()
           sub = ''
         } else if (source === 'sample') {
           root = path.dirname(store.samplesDir)
@@ -867,6 +999,7 @@ async function main() {
           path.resolve(store.absTaskFolderRoot),
           path.resolve(cfg.settings.archiveRoot),
           path.resolve(cfg.settings.qqDownloadRoot),
+          path.resolve(desktopRoot()),
           path.resolve(store.samplesDir),
           path.resolve(cfg.rootDir, 'QQ_files'),
         ]
@@ -1090,6 +1223,8 @@ async function main() {
     logger('info', `打开：http://${host}:${port}`)
     logger('info', `任务数：${store.listTasks({ scope: 'active' }).length}（归档 ${store.listArchivedTasks().length}）　输出目录：${store.absOutputDir}`)
     logger('info', '─────────────────────────────────────')
+    // 启动先补一轮：界面重启前落盘、还没被认领的文件不用再等 15 秒
+    setTimeout(() => rescanArchive('启动'), 300)
   })
 
   const shutdown = () => { logger('info', '关闭界面...'); server.close(() => process.exit(0)); setTimeout(() => process.exit(0), 1000) }

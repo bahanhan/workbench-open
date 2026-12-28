@@ -1,0 +1,101 @@
+{
+  "_说明": "文件浏览的快速筛选配置。新增/修改类目或子类目只改这份文件，不用改前端代码。extensions 不带点，大小写不敏感；all=true 表示全部；fallback=true 表示不落在其他类目里的文件。",
+  "version": 1,
+  "groups": [
+    {
+      "key": "all",
+      "label": "全部",
+      "all": true,
+      "extensions": []
+    },
+    {
+      "key": "table",
+      "label": "表格",
+      "extensions": ["xls", "xlsx", "xlsm", "xlsb", "csv", "tsv", "et"],
+      "children": [
+        {
+          "key": "excel",
+          "label": "Excel",
+          "extensions": ["xls", "xlsx", "xlsm", "xlsb", "et"]
+        },
+        {
+          "key": "csv",
+          "label": "CSV / TSV",
+          "extensions": ["csv", "tsv"]
+        }
+      ]
+    },
+    {
+      "key": "document",
+      "label": "文字",
+      "extensions": ["doc", "docx", "docm", "rtf", "txt", "md", "wps", "odt"],
+      "children": [
+        {
+          "key": "word",
+          "label": "Word",
+          "extensions": ["doc", "docx", "docm", "wps", "odt"]
+        },
+        {
+          "key": "text",
+          "label": "纯文本",
+          "extensions": ["txt", "md", "rtf"]
+        }
+      ]
+    },
+    {
+      "key": "pdf",
+      "label": "PDF",
+      "extensions": ["pdf"]
+    },
+    {
+      "key": "image",
+      "label": "图片",
+      "extensions": ["jpg", "jpeg", "png", "gif", "bmp", "webp", "tif", "tiff", "heic", "heif", "svg"],
+      "children": [
+        {
+          "key": "bitmap",
+          "label": "常见位图",
+          "extensions": ["jpg", "jpeg", "png", "gif", "bmp", "webp", "tif", "tiff", "heic", "heif"]
+        },
+        {
+          "key": "vector",
+          "label": "矢量图",
+          "extensions": ["svg"]
+        }
+      ]
+    },
+    {
+      "key": "video",
+      "label": "视频",
+      "extensions": ["mp4", "mov", "m4v", "mkv", "avi", "wmv", "flv", "f4v", "webm", "mpg", "mpeg", "m2ts", "mts", "ts", "3gp", "3g2", "rmvb", "rm", "vob", "ogv"],
+      "children": [
+        {
+          "key": "common",
+          "label": "常见视频",
+          "extensions": ["mp4", "mov", "m4v", "mkv", "avi", "wmv", "flv", "f4v", "webm"]
+        },
+        {
+          "key": "phone",
+          "label": "手机 / 相机",
+          "extensions": ["3gp", "3g2", "mts", "m2ts", "ts"]
+        },
+        {
+          "key": "legacy",
+          "label": "老格式",
+          "extensions": ["mpg", "mpeg", "rmvb", "rm", "vob", "ogv"]
+        }
+      ]
+    },
+    {
+      "key": "archive",
+      "label": "压缩包",
+      "extensions": ["zip", "rar", "7z", "tar", "gz", "tgz"]
+    },
+    {
+      "key": "other",
+      "label": "其他",
+      "fallback": true,
+      "extensions": []
+    }
+  ]
+}

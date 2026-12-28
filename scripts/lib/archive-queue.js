@@ -25,8 +25,21 @@ const path = require('node:path')
 
 /** 指数退避（分钟）：失败的条目按这个节奏重试，最长 60 分钟一次。 */
 const BACKOFF_MINUTES = [1, 2, 5, 10, 20, 30, 60]
-/** 「文件还没下载完 / 还没出现」不是链路故障，别用 60 分钟退避；15 秒后再看。 */
-const WAIT_RETRY_MS = 15_000
+/**
+ * 「文件还没下载完 / 还没出现」的独立退避：15 秒 → 30 秒 → 1 分钟 → 2 → 5 → 10 分钟封顶。
+ * 这类"等待"**不计入 attempts、永远不会耗尽**：老师上午发来、下午才点下载是常态，
+ * 以前和链路故障共用 attempts，等 30 分钟就被判"耗尽"永不重试（2026-12-24 电气/汽车丢件事故）。
+ * 文件真落到 QQ_download 时，下载监听会调 wakeMatching 立刻唤醒，不必等退避到点。
+ */
+const WAIT_BACKOFF_MS = [15_000, 30_000, 60_000, 120_000, 300_000, 600_000]
+/** 等下载超过这么久（按消息时间算）就放弃定时重试，不再每分钟空转；文件哪天真的出现，wakeMatching 仍会唤醒。 */
+const WAIT_GIVEUP_AGE_MS = 24 * 3600 * 1000
+const WAIT_ERROR_RE = /尚无该文件|本地文件不完整|文件不存在|不完整/
+
+/** 这个错误是不是「文件还没到本地」（等待型，不是故障）。 */
+function isWaitingError(msg) {
+  return WAIT_ERROR_RE.test(String(msg || ''))
+}
 
 /** 条目标识：同一条消息里的同一个文件只保留一份。 */
 function keyOf(e) {
@@ -54,6 +67,8 @@ class ArchiveQueue {
     this.maxAttempts = maxAttempts
     this.maxItems = maxItems
     this.items = this._load()
+    // 旧版本把「等下载」也计进 attempts，可能留下被误判耗尽的等待条目 → 启动时自愈
+    this.reviveWaiting()
   }
 
   _load() {
@@ -77,7 +92,27 @@ class ArchiveQueue {
   /** 从磁盘重新加载（GUI / 另一个进程改过之后要用）。 */
   reload() {
     this.items = this._load()
+    this.reviveWaiting()
     return this
+  }
+
+  /**
+   * 自愈：被误判"耗尽"的等待型条目（lastError 是「文件还没到本地」）恢复重试资格。
+   * 以前等下载也累加 attempts，30 次后就永久不再重试了。
+   * @returns {number} 恢复了几条
+   */
+  reviveWaiting(now = Date.now()) {
+    let n = 0
+    for (const x of this.items) {
+      if (x.gaveUp) continue // 主动放弃的（等了一整天）不算误判，别复活
+      if ((x.attempts || 0) >= this.maxAttempts && isWaitingError(x.lastError)) {
+        x.attempts = 0
+        x.nextAt = new Date(now).toISOString()
+        n++
+      }
+    }
+    if (n) this.save()
+    return n
   }
 
   /**
@@ -89,22 +124,40 @@ class ArchiveQueue {
     if (!entry || !entry.fileId) return null // 没有 file_id 就无法重试，只能记日志
     const key = keyOf(entry)
     const now = Date.now()
+    const lastError = String(entry.lastError || '').slice(0, 500)
+    const waiting = isWaitingError(lastError)
     let it = this.items.find((x) => x.key === key)
     if (it) {
-      it.attempts = (it.attempts || 0) + 1
-      it.lastError = String(entry.lastError || '').slice(0, 500)
+      if (waiting) {
+        // 还在等本地文件：只记 waits、走等待退避；**不消耗 attempts**，不会被判"耗尽"。
+        it.waits = (it.waits || 0) + 1
+        if ((it.attempts || 0) >= this.maxAttempts) it.attempts = 0
+        const age = now - Date.parse(it.sourceAt || 0)
+        if (Number.isFinite(age) && age > WAIT_GIVEUP_AGE_MS) {
+          // 等了一整天还没下载：主动放弃定时重试（不空转、不刷日志）；
+          // 之后文件真出现在 QQ_download，wakeMatching 仍会把它唤醒。
+          it.gaveUp = true
+          it.attempts = this.maxAttempts
+          it.nextAt = new Date(now + WAIT_GIVEUP_AGE_MS).toISOString()
+        } else {
+          it.gaveUp = false
+          it.nextAt = new Date(now + this._waitBackoff(it.waits)).toISOString()
+        }
+      } else {
+        it.attempts = (it.attempts || 0) + 1
+        it.nextAt = new Date(now + this._backoff(it.attempts)).toISOString()
+      }
+      it.lastError = lastError
       it.lastTriedAt = new Date(now).toISOString()
-      // 文件还没出现 / 还没复制完，先 15 秒后再看；其它错误才走指数退避。
-      const waiting = /尚无该文件|本地文件不完整|文件不存在|不完整/.test(it.lastError)
-      it.nextAt = new Date(now + (waiting ? WAIT_RETRY_MS : this._backoff(it.attempts))).toISOString()
     } else {
       it = {
         key,
         at: new Date(now).toISOString(),
         lastTriedAt: null,
         attempts: 0,
-        nextAt: new Date(now).toISOString(), // 新条目立即可以重试
-        lastError: String(entry.lastError || '').slice(0, 500),
+        waits: waiting ? 1 : 0,
+        nextAt: new Date(now + (waiting ? this._waitBackoff(1) : 0)).toISOString(),
+        lastError,
         // --- 重试所必需的上下文 ---
         chatType: entry.chatType || 'private',
         senderQq: entry.senderQq ?? null,
@@ -136,6 +189,11 @@ class ArchiveQueue {
   _backoff(attempts) {
     const i = Math.max(0, Math.min(BACKOFF_MINUTES.length - 1, (attempts || 1) - 1))
     return BACKOFF_MINUTES[i] * 60 * 1000
+  }
+
+  _waitBackoff(waits) {
+    const i = Math.max(0, Math.min(WAIT_BACKOFF_MS.length - 1, (waits || 1) - 1))
+    return WAIT_BACKOFF_MS[i]
   }
 
   /** 归档成功 → 出队。返回是否真的删掉了。 */
@@ -189,18 +247,27 @@ class ArchiveQueue {
     return n
   }
 
-  /** 只唤醒与这些文件名/md5 有关的条目（下载目录变化时用，避免全队列陪跑）。 */
-  wakeMatching(names, { includeExhausted = false } = {}) {
+  /**
+   * 只唤醒与这些文件名/md5 有关的条目（下载目录变化时用，避免全队列陪跑）。
+   *
+   * ⚠️ 文件名出现在 QQ_download 是**最确定**的"可以补了"的信号：
+   *    默认连"已耗尽"的条目也一起唤醒并清零 attempts（以前跳过，导致晚下载的文件永远补不回来）。
+   */
+  wakeMatching(names, { includeExhausted = true } = {}) {
     const set = new Set([...names].map((n) => String(n || '').replace(/\s+/g, ' ').trim().toLowerCase()).filter(Boolean))
     if (!set.size) return 0
     const now = new Date().toISOString()
     let n = 0
     for (const x of this.items) {
-      if (!includeExhausted && (x.attempts || 0) >= this.maxAttempts) continue
+      const exhausted = (x.attempts || 0) >= this.maxAttempts
+      if (exhausted && !includeExhausted) continue
       const file = String(x.fileName || '').replace(/\s+/g, ' ').trim().toLowerCase()
       const base = file.split(/[\\/]/).pop()
       const md5 = String(x.md5 || '').toLowerCase()
       if (!set.has(file) && !set.has(base) && !(md5 && set.has(md5))) continue
+      if (exhausted) x.attempts = 0
+      x.gaveUp = false
+      x.waits = 0
       x.nextAt = now
       n++
     }
@@ -232,4 +299,4 @@ class ArchiveQueue {
   }
 }
 
-module.exports = { ArchiveQueue, keyOf, BACKOFF_MINUTES }
+module.exports = { ArchiveQueue, keyOf, isWaitingError, BACKOFF_MINUTES, WAIT_BACKOFF_MS }

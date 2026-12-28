@@ -342,7 +342,7 @@
     "sort_order": 10,
     "source_hint": "研究生名单",
     "enabled": 1,
-    "show_by_default": 0
+    "show_by_default": 1
   },
   {
     "entity_type": "student",
@@ -353,12 +353,12 @@
     "required": 0,
     "unique": 0,
     "sensitivity": "internal",
-    "filterable": 1,
-    "groupable": 1,
+    "filterable": 0,
+    "groupable": 0,
     "sort_order": 20,
-    "source_hint": "由年级推导",
-    "enabled": 1,
-    "show_by_default": 1
+    "source_hint": "由年级推导（2026-12 起停用，统一用 2026 口径）",
+    "enabled": 0,
+    "show_by_default": 0
   },
   {
     "entity_type": "student",

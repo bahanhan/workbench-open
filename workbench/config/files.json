@@ -21,6 +21,13 @@
   ],
   "sandboxRoot": "",
   "maxFileMB": 50,
-  "excludeNames": ["~$", ".tmp", ".lnk", "desktop.ini", "Thumbs.db"],
+  "maxVideoMB": 1024,
+  "excludeNames": [
+    "~$",
+    ".tmp",
+    ".lnk",
+    "desktop.ini",
+    "Thumbs.db"
+  ],
   "note": "示例仓库：所有目录都在 sample-data 下。正式使用时改成自己的 QQ_files、QQ_download、图片目录。"
 }

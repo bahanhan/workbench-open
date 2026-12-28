@@ -33,7 +33,7 @@
 const http = require('node:http')
 const fs = require('node:fs')
 const path = require('node:path')
-const { spawn } = require('node:child_process')
+const { spawn, spawnSync } = require('node:child_process')
 
 const dbx = require('./core/db')
 const metadata = require('./core/metadata')
@@ -42,7 +42,7 @@ const sm = require('./core/state-machine')
 const backup = require('./core/backup')
 const dueDate = require('./core/due-date')
 const folders = require('./core/folders')
-const { sortColleges, sortByCollege } = require('../scripts/lib/college-order')
+const { sortColleges, sortByCollege, setOrderList } = require('../scripts/lib/college-order')
 const chain = require('./core/chain')
 const library = require('./core/library')
 const ledger = require('./core/ledger')
@@ -66,6 +66,9 @@ app.projectRoot = ROOT
 // 测试/并行实例用：只换库和端口，不碰正式 6920 进程
 if (process.env.WORKBENCH_DB) app.dbPath = process.env.WORKBENCH_DB
 if (process.env.WORKBENCH_PORT) app.port = Number(process.env.WORKBENCH_PORT) || app.port
+// 手机/平板访问：config/app.json 的 lan=true 时绑 0.0.0.0（仅局域网可达），默认只绑本机
+if (process.env.WORKBENCH_LAN) app.lan = process.env.WORKBENCH_LAN !== '0'
+if (process.env.WORKBENCH_HOST) app.host = process.env.WORKBENCH_HOST
 
 const UI_DIR = path.join(__dirname, 'ui')
 
@@ -104,6 +107,16 @@ function readBody(req, limit = 4 * 1024 * 1024) {
 function isApply(body) {
   return !!(body && (body.dry_run === false || body.apply === true))
 }
+
+/** 运行日志的物理路径：只认 data/tool-logs 下的文件，别的一概不动。 */
+function runLogFile(logPath) {
+  if (!logPath) return ''
+  const abs = path.isAbsolute(logPath) ? logPath : path.resolve(app.projectRoot, logPath)
+  const base = path.normalize(path.join(app.projectRoot, 'workbench', 'data', 'tool-logs'))
+  const norm = path.normalize(abs)
+  if (!norm.startsWith(base + path.sep)) return ''
+  try { return fs.existsSync(norm) ? norm : '' } catch { return '' }
+}
 function actorOf(body) { return (body && body.actor) || 'user' }
 function parsePath(req) {
   const u = new URL(req.url, `http://${app.host}:${app.port}`)
@@ -124,6 +137,74 @@ function probe(url, timeout = 1500) {
   })
 }
 function jparse(s, fallback) { try { return JSON.parse(s || '') } catch { return fallback } }
+
+/**
+ * W20：运行日志体积统计与清理。
+ * 日志分三处：项目根 logs/（工作台、监听、收集器）、workbench/tools 各自目录、workbench/data/tool-logs。
+ * 正在被进程写的 .log/.err 一律截断（保留文件句柄），历史 .jsonl / 轮转日志按天数删除。
+ */
+const LOG_SCOPES = [
+  { scope: 'app', label: '工作台 / 监听日志（logs/）', truncate: true,
+    root: () => path.join(app.projectRoot, 'logs') },
+  { scope: 'tool', label: '工具自己的日志（workbench/tools）',
+    root: () => path.join(app.projectRoot, 'workbench', 'tools'),
+    filter: p => /\.(log|err|jsonl)$/i.test(p) || /[\\/]logs?[\\/]/i.test(p) },
+  { scope: 'run', label: '工具运行记录（workbench/data/tool-logs）',
+    root: () => path.join(app.projectRoot, 'workbench', 'data', 'tool-logs') }
+]
+function logWalk(dir, out, filter, depth = 0) {
+  if (depth > 6) return
+  let ents = []
+  try { ents = fs.readdirSync(dir, { withFileTypes: true }) } catch { return }
+  for (const e of ents) {
+    const abs = path.join(dir, e.name)
+    if (e.isDirectory()) logWalk(abs, out, filter, depth + 1)
+    else if (!filter || filter(abs)) out.push(abs)
+  }
+}
+function logStat() {
+  const items = LOG_SCOPES.map(s => {
+    const files = []
+    logWalk(s.root(), files, s.filter)
+    let bytes = 0, newest = 0
+    for (const f of files) {
+      try { const st = fs.statSync(f); bytes += st.size; if (st.mtimeMs > newest) newest = st.mtimeMs } catch { /* ignore */ }
+    }
+    return { scope: s.scope, label: s.label, dir: folders.toRel(app, s.root()),
+      files: files.length, bytes, newest: newest ? new Date(newest).toISOString() : '', truncate: !!s.truncate }
+  })
+  return { ok: true, items, total: items.reduce((n, x) => n + x.bytes, 0) }
+}
+function logClean(scope, keepDays, apply) {
+  const cut = Number(keepDays) > 0 ? Date.now() - Number(keepDays) * 86400000 : 0
+  const picked = LOG_SCOPES.filter(x => scope === 'all' || x.scope === scope)
+  const out = { ok: true, dry_run: !apply, applied: !!apply, keep_days: Number(keepDays) || 0,
+    freed: 0, files: 0, truncated: [], deleted: [], skipped: [] }
+  for (const s of picked) {
+    const files = []
+    logWalk(s.root(), files, s.filter)
+    for (const abs of files) {
+      let st
+      try { st = fs.statSync(abs) } catch { continue }
+      if (cut && st.mtimeMs >= cut) continue
+      const rel = folders.toRel(app, abs)
+      const isLive = s.truncate && /\.(log|err)$/i.test(abs)
+      out.freed += st.size
+      out.files++
+      if (!apply) { (isLive ? out.truncated : out.deleted).push(rel); continue }
+      try {
+        if (isLive) fs.truncateSync(abs, 0)
+        else fs.unlinkSync(abs)
+        ;(isLive ? out.truncated : out.deleted).push(rel)
+      } catch (e) {
+        out.freed -= st.size
+        out.files--
+        out.skipped.push({ file: rel, reason: e.code || e.message })
+      }
+    }
+  }
+  return out
+}
 
 // ---------------------------------------------------------------------------
 // M6c：例程日程（一个例程一条 routine_schedules；当天一条子任务，多次启动只刷新同一条）
@@ -233,6 +314,21 @@ function routineSubtaskRef(scheduleId, runDate) {
 function routineStatsDate(schedule, runDate) {
   return routineSchedule.addDays(runDate, Number(schedule.data_offset_days || 0))
 }
+/**
+ * 同一周已有周期文件夹时优先复用用户改过名的那个。
+ * 历史手工把「第13周」文件夹改成 11.23-11.28，代码再算 11.23-11.27 不能因此多建一份。
+ */
+function routineExistingPeriodFolder(schedule, label) {
+  const root = String((schedule && schedule.output_root) || '').replace(/\/+$/, '')
+  const m = String(label || '').match(/(\d{2}\.\d{1,2}\.\d{1,2}).*（第(\d+)周）/)
+  if (!root || !m) return ''
+  const abs = path.resolve(ROOT, root)
+  try {
+    const hit = fs.readdirSync(abs, { withFileTypes: true })
+      .find(x => x.isDirectory() && x.name.startsWith(m[1]) && x.name.includes(`（第${m[2]}周）`))
+    return hit ? `${root}/${hit.name}` : ''
+  } catch { return '' }
+}
 function routineChildFolder(schedule, runDate, routine) {
   const root = String(schedule.output_root || '').replace(/\/+$/, '')
   const label = routinePeriod.folderName(
@@ -240,6 +336,8 @@ function routineChildFolder(schedule, runDate, routine) {
     runDate,
     routineSemesterStart(schedule)
   )
+  const existing = routineExistingPeriodFolder(schedule, label)
+  if (existing) return existing
   return root ? `${root}/${label}` : label
 }
 function routineTitle(task, runDate, statsDate, periodLabel) {
@@ -284,14 +382,14 @@ function init(db) {
 
 /**
  * 2026-11-24：任务级踩坑提醒播种。
- * 新建任务/历史任务第一次补齐时，把风险库里 phase_code 命中本任务已有环节的条目复制一份。
+ * 新建任务/历史任务第一次补齐时，只把风险库里 phase_code 命中本任务已有环节、
+ * 且显式勾选 auto_add=1 的条目复制一份。默认 auto_add=0，不自动带入。
  * 之后任务里的提醒可独立增删改；pitfalls_seeded=1 后不再自动补，删掉不会复活。
- * 不写 check_items、不进结项闸门。
  */
 function seedTaskPitfalls(db, task, phases, at) {
   if (!task || Number(task.pitfalls_seeded) === 1) return 0
   const phaseKeys = new Set((phases || []).flatMap(p => [String(p.code || ''), String(p.name || '')]).filter(Boolean))
-  const risks = dbx.all(db, 'SELECT * FROM risk_library WHERE enabled=1 ORDER BY created_at')
+  const risks = dbx.all(db, 'SELECT * FROM risk_library WHERE enabled=1 AND COALESCE(auto_add,0)=1 ORDER BY created_at')
     .filter(r => phaseKeys.has(String(r.phase_code || '').trim()))
   let n = 0
   for (const r of risks) {
@@ -487,12 +585,16 @@ function taskDetail(db, id) {
       const code = String(r.phase_code || '').trim()
       return !code || phaseKeys.has(code)
     })
+  // 整库（不过滤环节）：任务端「从风险库添加」要能跨环节按关键词搜到坑
+  const riskLibrary = dbx.all(db,
+    'SELECT * FROM risk_library WHERE enabled=1 ORDER BY hit_count DESC, updated_at DESC, created_at DESC')
   return {
     ...task,
     phases,
     checks: dbx.all(db, 'SELECT * FROM check_items WHERE task_id=? ORDER BY created_at', id),
     pitfalls: dbx.all(db, 'SELECT * FROM task_pitfalls WHERE task_id=? ORDER BY created_at', id),
     risk_options: riskOptions,
+    risk_library: riskLibrary,
     deliveries: dbx.all(db, 'SELECT * FROM delivery_targets WHERE task_id=? ORDER BY created_at', id),
     colleges: sortByCollege(dbx.all(db, 'SELECT * FROM task_colleges WHERE task_id=? ORDER BY college', id)),
     news_posts: dbx.all(db, 'SELECT * FROM news_posts WHERE task_id=? ORDER BY created_at', id),
@@ -701,6 +803,48 @@ function readDefaultColleges(app) {
 }
 
 /**
+ * 文件类型筛选配置（与收集器共用 config/file-types.json）。
+ * 工作台浏览弹窗只读这份配置，类目/子类扩展不用改前端。
+ */
+function readFileTypes(app) {
+  const file = path.join(app.projectRoot, 'config', 'file-types.json')
+  try {
+    const raw = JSON.parse(fs.readFileSync(file, 'utf8'))
+    const groups = Array.isArray(raw.groups) ? raw.groups.filter(g => g && g.key && g.label) : []
+    if (!groups.length) throw new Error('groups 为空')
+    return { version: raw.version || 1, source: 'config/file-types.json', groups }
+  } catch (err) {
+    return { version: 1, source: 'fallback', groups: [{ key: 'all', label: '全部', all: true, extensions: [] }] }
+  }
+}
+
+/**
+ * 2026-12-04：候选单位统一从 contacts.xlsx 的 `units` 工作表读。
+ *   · candidates：units 表「是否候选=是」的单位
+ *   · defaults：其中「是否默认参选=是」的，按 units 表「排序」排
+ *   · 旧任务/旧联系人里的简称通过 units 表「联系人表别名」映射到正式单位
+ */
+function readCollegePlan(app) {
+  const all = metadata.getCollegeCandidates(app) || []
+  // units 表「排序」是唯一单位级顺序源；旧名/简称映射到正式单位的同一排位。
+  const orderedNames = all.slice()
+    .sort((a, b) => (Number(a.order) || 9999) - (Number(b.order) || 9999)
+      || String(a.college || '').localeCompare(String(b.college || ''), 'zh'))
+    .map(c => c.college)
+  const aliasMap = {}
+  for (const c of all) {
+    for (const a of (c.aliases || [])) {
+      if (a && !orderedNames.includes(a)) aliasMap[a] = c.college
+    }
+  }
+  setOrderList(orderedNames, aliasMap)
+  const candidates = sortByCollege(all.filter(c => c.isCandidate !== false))
+  const flagged = candidates.filter(c => c.isDefault).map(c => c.college)
+  const defaults = flagged.length ? sortColleges(flagged) : readDefaultColleges(app)
+  return { candidates, defaults }
+}
+
+/**
  * M6：学院矩阵只用二元状态。
  *   · 有 collect_e → 电子表显示「未交 / 已交」
  *   · 有 collect_p → 纸质表显示「未交 / 已交」
@@ -727,13 +871,18 @@ function collegeDefaultStates() {
   return { electronic_status: 'unknown', paper_status: 'unknown', notify_status: 'unknown' }
 }
 
-/** 按默认 6 院顺序，从 contacts 候选中取学院（凑不齐就取联系里有的那几个） */
+/**
+ * 按联系人候选生成学院矩阵行：
+ *   · 所有「是否候选=是」的单位都建行，放进矩阵（含非学院单位）
+ *   · 「是否默认参选=是」的 selected=1；其余 selected=0，显示在“已加载但没参与”
+ *   · 兼容老联系人表：没有候选列时仍按 college-matrix.json 的 6 院
+ */
 function defaultCollegeRows(app, taskId, at, selected = 1, states = {}) {
-  const cands = metadata.getCollegeCandidates(app).filter(c => c.kind === 'college')
-  const defs = readDefaultColleges(app)
+  const plan = readCollegePlan(app)
   const st = { ...collegeDefaultStates(), ...states }
-  return defs.map(name => cands.find(c => c.college === name)).filter(Boolean).map(c => ({
-    id: dbx.newId('tc'), task_id: taskId, college: c.college, selected,
+  return plan.candidates.map(c => ({
+    id: dbx.newId('tc'), task_id: taskId, college: c.college,
+    selected: plan.defaults.includes(c.college) ? selected : 0,
     mode: '', electronic_status: st.electronic_status, paper_status: st.paper_status,
     notify_status: st.notify_status,
     electronic_synced_at: '', paper_marked_by: '', paper_marked_at: '', note: '',
@@ -894,7 +1043,7 @@ function createTask(db, b, apply, actor) {
     due_parse: { label: due.label, resolved: due.resolved }
   }
 
-  // 有「汇总」或「通知」环节、又没指定学院时，默认带出 6 院（示例A/示例B/示例C/示例D/示例E/示例F）
+  // 有「汇总」或「通知」环节、又没指定学院时，默认带出 6 院（机械/汽车/电气/光电/计算机/化材）
   // M5e：通知环节也要学院（要记「通知到没通知」），所以两种环节都触发
   if (!collegePlan.length && !b.skip_default_colleges && (prof.hasE || prof.hasP || prof.hasNotify)) {
     plan.colleges = defaultCollegeRows(app, id, at, 1, cst)
@@ -961,11 +1110,84 @@ function createTask(db, b, apply, actor) {
   })
 }
 
-function registerFileRef(db, taskId, it, actor) {
-  const row = {
+const CN_NUM = ['零', '一', '二', '三', '四', '五', '六', '七', '八', '九']
+function cnNumber(n) {
+  const x = Number(n) || 0
+  if (x <= 9) return CN_NUM[x]
+  if (x < 20) return `十${x === 10 ? '' : CN_NUM[x % 10]}`
+  if (x < 100) return `${CN_NUM[Math.floor(x / 10)]}十${x % 10 ? CN_NUM[x % 10] : ''}`
+  return String(x)
+}
+function weekMonday(dateStr) {
+  const d = new Date(`${dateStr}T00:00:00`)
+  const day = d.getDay() || 7
+  d.setDate(d.getDate() - (day - 1))
+  return localDate(d)
+}
+function semesterWeekNo(dateStr) {
+  let start = ''
+  try {
+    const cals = jparse(fs.readFileSync(path.join(__dirname, 'config', 'calendars.json'), 'utf8'), {})
+    const sem = (cals.semesters || []).find(s => s.start <= dateStr && s.end >= dateStr)
+      || (cals.semesters || []).slice().sort((a, b) => String(b.start).localeCompare(String(a.start)))[0]
+    start = sem ? weekMonday(sem.start) : ''
+  } catch { /* ignore */ }
+  if (!start) return 0
+  const diff = Math.floor((new Date(`${weekMonday(dateStr)}T00:00:00`) - new Date(`${start}T00:00:00`)) / 86400000)
+  return diff >= 0 ? Math.floor(diff / 7) + 1 : 0
+}
+function mdRange(from, to) {
+  const f = s => `${Number(String(s).slice(5, 7))}.${Number(String(s).slice(8, 10))}`
+  return `${f(from)}-${f(to)}`
+}
+function weekExportPlan(db, app, cal) {
+  const today = localDate(new Date())
+  const from = weekMonday(today)
+  const fridayD = new Date(`${from}T00:00:00`); fridayD.setDate(fridayD.getDate() + 4)
+  const to = localDate(fridayD)
+  const weekNo = semesterWeekNo(from)
+  const all = dbx.all(db, 'SELECT * FROM tasks ORDER BY created_at DESC LIMIT 500')
+  const parents = new Set(all.filter(t => t.task_kind === 'routine' || Number(t.is_routine) === 1).map(t => t.id))
+  const isRoutineChild = t => t.parent_id && parents.has(t.parent_id)
+  const active = t => t.status !== 'cancelled' && t.status !== 'done' && !t.archived_at && !t.archive_path
+  const inWeek = t => t.due_at && String(t.due_at).slice(0, 10) >= from && String(t.due_at).slice(0, 10) <= to
+  const tasks = all.filter(t => active(t) && !(t.task_kind === 'routine' || Number(t.is_routine) === 1) && !isRoutineChild(t))
+    .filter(t => inWeek(t) || !t.due_at)
+    .sort((a, b) => {
+      const ad = a.due_at || '9999-12-31'
+      const bd = b.due_at || '9999-12-31'
+      return String(ad).localeCompare(String(bd)) || String(a.created_at || '').localeCompare(String(b.created_at || ''))
+    })
+  const weekday = ['周日', '周一', '周二', '周三', '周四', '周五', '周六']
+  const lines = tasks.map((t, i) => {
+    const d = String(t.due_at || '').slice(0, 10)
+    const tag = d && d >= from && d <= to ? `（${weekday[new Date(`${d}T00:00:00`).getDay()]}）` : ''
+    return `${i + 1}.    ${t.title}${tag}`
+  })
+  const title = `${mdRange(from, to)}${weekNo ? `（第${cnNumber(weekNo)}周）` : ''}现有工作梳理`
+  const content = `${title}\n${lines.join('\n') || '1.    本周期暂无可列入速览的进行中任务'}\n`
+  return { from, to, weekNo, title, content, count: tasks.length,
+    tasks: tasks.map(t => ({ id: t.id, title: t.title, due_at: t.due_at || '', status: t.status })) }
+}
+
+/** 统一解析单文件 / 多文件表单：支持 file_path、file_paths 数组、按行文本。 */function bodyFilePaths(body = {}) {
+  const out = []
+  const push = v => {
+    const s = String(v == null ? '' : v).trim()
+    if (s && !out.includes(s)) out.push(s)
+  }
+  if (body.file_path) push(body.file_path)
+  if (Array.isArray(body.file_paths)) body.file_paths.forEach(push)
+  else if (typeof body.file_paths === 'string') body.file_paths.split(/\r?\n/).forEach(push)
+  return out
+}
+
+function registerFileRef(db, taskId, it, actor) {  const row = {
     id: dbx.newId('fr'), task_id: taskId, folder_id: it.folder_id || '',
     file_path: it.file_path || '', original_name: it.original_name || path.basename(it.file_path || ''),
     file_sha256: it.file_sha256 || '', size_bytes: Number(it.size_bytes || 0),
+    // 副本校准的判定基线：新登记时就是登记这一刻的内容。
+    base_sha256: it.base_sha256 || it.file_sha256 || '',
     source: it.source || 'manual', source_ref: it.source_ref || '',
     folder_role: it.folder_role || '', college: it.college || '',
     version_tag: it.version_tag || 'draft',
@@ -979,6 +1201,49 @@ function registerFileRef(db, taskId, it, actor) {
   }
   dbx.insert(db, 'file_refs', row)
   return row
+}
+
+/** 把「任务文件夹现状对齐」计划写进 file_refs；只改登记，不动磁盘文件。
+ *  注意：只更新 file_sha256 / size_bytes / mtime（磁盘现状），不动 base_sha256——
+ *  基线只记录「上一次登记/校准一致时的内容」，副本校准靠它判断谁被改过，这里跟着磁盘飘会把旧副本误判成新版。 */
+function applyTaskFolderSync(db, taskId, plan, actor, opts = {}) {
+  const addNote = (note, txt) => {
+    const s = String(note || '')
+    return s.includes(txt) ? s : (s ? `${s}；${txt}` : txt)
+  }
+  let added = 0, moved = 0, updated = 0
+  const includeAdded = opts.include_added !== false
+  for (const x of plan.updated || []) {
+    const it = x.item
+    dbx.update(db, 'file_refs', x.ref.id, {
+      file_sha256: it.file_sha256, size_bytes: it.size_bytes, mtime: it.mtime,
+      note: addNote(x.ref.note, '更新任务文件夹时发现内容变化，已同步登记')
+    })
+    updated++
+  }
+  for (const x of plan.moved || []) {
+    const it = x.item
+    dbx.update(db, 'file_refs', x.ref.id, {
+      file_path: it.file_path, original_name: it.original_name,
+      file_sha256: it.file_sha256, size_bytes: it.size_bytes, mtime: it.mtime,
+      folder_role: it.folder_role,
+      note: addNote(x.ref.note, '更新任务文件夹时发现路径移动，已跟随新路径')
+    })
+    moved++
+  }
+  for (const it of (includeAdded ? (plan.added || []) : [])) {
+    registerFileRef(db, taskId, {
+      ...it, source: 'manual', folder_role: it.folder_role || 'file',
+      selected_for_archive: 1,
+      note: '更新任务文件夹结构时按磁盘现状登记'
+    }, actor)
+    added++
+  }
+  if (added || moved || updated) {
+    events.logEvent(db, { actor, action: 'sync-task-folder', target_table: 'file_refs',
+      target_id: taskId, new_value: `新增 ${added}，路径跟随 ${moved}，内容更新 ${updated}` })
+  }
+  return { added, moved, updated, missing: (plan.missing || []).length }
 }
 
 /**
@@ -1160,7 +1425,7 @@ function ensureRoutineChild(db, schedule, routine, runDate) {
   const phases = dbx.all(db, 'SELECT code,name,sort_order FROM task_phases WHERE task_id=? ORDER BY sort_order', routine.id)
   const selected = dbx.all(db, 'SELECT college FROM task_colleges WHERE task_id=? AND selected=1 ORDER BY rowid', routine.id)
   const statsDate = routineStatsDate(schedule, runDate)
-  const periodLabel = routinePeriodLabel(schedule, routine, runDate)
+  const periodLabel = path.basename(folder) || routinePeriodLabel(schedule, routine, runDate)
   const r = createTask(db, {
     title: routineTitle(routine, runDate, statsDate, periodLabel),
     task_kind: 'flow', task_type: 'flow',
@@ -1264,7 +1529,7 @@ function archiveRoutineInputs(db, schedule, routine, runDate, runId, actor) {
   const r = folders.applyArchive(app, routine, plan, { dry_run: false, actor: actor || 'system' })
   const ok = (r.copied_list || []).filter(x => x.dest && !['missing_source', 'source_error', 'copy_hash_mismatch', 'error'].includes(x.result))
   const copiedBad = (r.copied_list || []).some(x => ['missing_source', 'source_error', 'copy_hash_mismatch', 'error'].includes(x.result))
-  let cleanup = { moved: [], skipped: [], errors: [] }
+  let cleanup = { moved: [], partial: [], skipped: [], errors: [] }
   dbx.tx(db, () => {
     const activeAbs = folders.taskAbs(app, routine)
     for (const f of ok) {
@@ -1296,10 +1561,10 @@ function archiveRoutineInputs(db, schedule, routine, runDate, runId, actor) {
       ...qqSourceExtras(app, cleanupRefs, cleanupSkip)
     ], { dry_run: false, skip: cleanupSkip })
     events.logEvent(db, { actor: actor || 'system', action: 'routine-cleanup-sources', target_table: 'routine_runs',
-      target_id: runId, new_value: `${routine.title} ${runDate}：移入待清理 ${cleanup.moved.length} 个，跳过 ${cleanup.skipped.length} 个，失败 ${cleanup.errors.length} 个` })
-    if (cleanup.moved.length) {
+      target_id: runId, new_value: `${routine.title} ${runDate}：移入待清理 ${cleanup.moved.length} 个，仅复制 ${(cleanup.partial || []).length} 个，跳过 ${cleanup.skipped.length} 个，失败 ${cleanup.errors.length} 个` })
+    if (cleanup.moved.length || (cleanup.partial || []).length) {
       dbx.tx(db, () => {
-        for (const m of cleanup.moved) {
+        for (const m of [...cleanup.moved, ...(cleanup.partial || [])]) {
           const oldRel = String(m.source_path || '').replace(/\\/g, '/')
           if (!oldRel) continue
           const rows = dbx.all(db,
@@ -1324,6 +1589,34 @@ function archiveRoutineInputs(db, schedule, routine, runDate, runId, actor) {
     cleanup }
 }
 
+/**
+ * 一次例程「运行并归档」成功后，把父任务复位成新一轮的起点。
+ * 父例程本身不结项，只清本轮过程状态：环节、学院矩阵三项缴纳状态、旧检查项、报送口。
+ * 运行历史（routine_runs）和周期子任务保持不动，作为上一轮凭证。
+ */
+function resetRoutineCycle(db, routine, runId, actor) {
+  const at = dbx.now()
+  const phases = db.prepare(`UPDATE task_phases
+    SET state='pending', owner='', due_at='', updated_at=?
+    WHERE task_id=? AND (state<>'pending' OR owner<>'' OR due_at<>'')`).run(at, routine.id).changes
+  const colleges = db.prepare(`UPDATE task_colleges
+    SET electronic_status='unknown', paper_status='unknown', notify_status='unknown',
+        electronic_synced_at='', paper_marked_by='', paper_marked_at='', updated_at=?
+    WHERE task_id=?`).run(at, routine.id).changes
+  const checks = db.prepare(`UPDATE check_items
+    SET state='pending', checked_by='', checked_at='', evidence_ids='[]', updated_at=?
+    WHERE task_id=? AND (state<>'pending' OR checked_at<>'')`).run(at, routine.id).changes
+  const deliveries = db.prepare(`UPDATE delivery_targets
+    SET state='pending', sent_at='', cleared_at='', cleared_by='', updated_at=?
+    WHERE task_id=? AND (state<>'pending' OR sent_at<>'' OR cleared_at<>'')`).run(at, routine.id).changes
+  const summary = { phases, colleges, checks, deliveries }
+  events.logEvent(db, {
+    actor: actor || 'system', action: 'routine-cycle-reset', target_table: 'tasks', target_id: routine.id,
+    new_value: `上一轮已归档（${runId}）：环节 ${phases} 个、学院 ${colleges} 个、检查 ${checks} 个、报送 ${deliveries} 个状态复位`
+  })
+  return summary
+}
+
 async function executeRoutineSlot(schedule, routine, runDate, slot, opts = {}) {
   const catchup = opts.catchup ? 1 : 0
   const old = routineRunRecord(db, schedule, runDate, slot)
@@ -1335,11 +1628,13 @@ async function executeRoutineSlot(schedule, routine, runDate, slot, opts = {}) {
     routine.id, runDate).c
   const at = dbx.now()
   const runId = dbx.newId('rr')
+  const childFolder = routineChildFolder(schedule, runDate, routine)
+  const periodLabel = path.basename(childFolder) || routinePeriodLabel(schedule, routine, runDate)
   dbx.insert(db, 'routine_runs', {
     id: runId, schedule_id: schedule.id, routine_task_id: routine.id, run_date: runDate,
     slot, task_id: '', tool_run_id: '', state: 'pending', output_count: 0, catchup,
-    period_label: routinePeriodLabel(schedule, routine, runDate),
-    folder_path: routineChildFolder(schedule, runDate, routine), input_count: 0,
+    period_label: periodLabel,
+    folder_path: childFolder, input_count: 0,
     error: '', started_at: at, finished_at: ''
   })
   const child = ensureRoutineChild(db, schedule, routine, runDate)
@@ -1347,6 +1642,7 @@ async function executeRoutineSlot(schedule, routine, runDate, slot, opts = {}) {
   let error = ''
   let toolSkipped = false
   let inputArchive = { count: 0, folder: '', files: [], manifest: '' }
+  let cycleReset = null
   try {
     inputArchive = archiveRoutineInputs(db, schedule, routine, runDate, runId, 'system')
   } catch (e) {
@@ -1370,13 +1666,15 @@ async function executeRoutineSlot(schedule, routine, runDate, slot, opts = {}) {
     dbx.update(db, 'routine_runs', runId, {
       task_id: child.task.id, tool_run_id: result.run_id || '', state,
       output_count: outputCount, input_count: Number(inputArchive.count || 0),
-      folder_path: inputArchive.folder || routineChildFolder(schedule, runDate, routine),
+      folder_path: inputArchive.folder || childFolder,
       error: error.slice(0, 1000), finished_at: dbx.now()
     })
     dbx.update(db, 'routine_schedules', schedule.id, {
       last_run_at: dbx.now(), last_error: error.slice(0, 1000),
       next_run_at: schedule.enabled ? routineSchedule.nextRunAt(schedule) : ''
     })
+    // 只有整轮成功才算「本次工作结束」；工具失败时保留现场，方便直接重跑/排查。
+    if (state === 'success') cycleReset = resetRoutineCycle(db, routine, runId, 'system')
     events.logEvent(db, {
       actor: 'system', action: catchup ? 'routine-catchup' : 'routine-run',
       target_table: 'routine_runs', target_id: runId,
@@ -1386,8 +1684,10 @@ async function executeRoutineSlot(schedule, routine, runDate, slot, opts = {}) {
   return {
     skipped: false, run_id: runId, task_id: child.task.id, run_date: runDate, slot,
     catchup: !!catchup, created: child.created, state, output_count: outputCount, error,
-    input_count: Number(inputArchive.count || 0), folder_path: inputArchive.folder || routineChildFolder(schedule, runDate, routine),
-    input_cleanup: inputArchive.cleanup || { moved: [], skipped: [], errors: [] },
+    period_label: periodLabel,
+    input_count: Number(inputArchive.count || 0), folder_path: inputArchive.folder || childFolder,
+    input_cleanup: inputArchive.cleanup || { moved: [], partial: [], skipped: [], errors: [] },
+    cycle_reset: cycleReset,
     tool_skipped: toolSkipped, tool_run_id: result.run_id || ''
   }
 }
@@ -1653,7 +1953,9 @@ async function runToolFlow(db, m, rawParams, opts) {
   }
 
   const exec = await toolRunner.invoke(m, {
-    mode: dry ? 'preview' : 'run', params: v.params, runId,
+    // inspect 是只读探查（拿清单 / 缩略图），不能被 dry 折成 preview，
+    // 否则工具会走 plan 分支、要求输出目录，探查失败。
+    mode: opts.mode === 'inspect' ? 'inspect' : (dry ? 'preview' : 'run'), params: v.params, runId,
     timeoutMs: Number(m.timeout_ms) || 60000
   })
   const result = exec.result || {}
@@ -1741,7 +2043,11 @@ async function handle(req, res, db) {
     return send(res, 200, { ok: c.ok, version: app.version, time: dbx.now(),
       uptime_s: Math.round(process.uptime()), tables: c.counts })
   }
-  if (method === 'GET' && p === '/api/meta') return send(res, 200, metadata.metaPayload(db, app))
+  if (method === 'GET' && p === '/api/meta') {
+    const payload = metadata.metaPayload(db, app)
+    payload.fileTypes = readFileTypes(app)
+    return send(res, 200, payload)
+  }
   if (method === 'GET' && p === '/api/field-defs') {
     return send(res, 200, { ok: true, items: metadata.getFieldDefs(db, q.get('entity_type') || '') })
   }
@@ -1751,12 +2057,10 @@ async function handle(req, res, db) {
     return send(res, 200, { ok: true, ...metadata.getPhaseCatalog(app) })
   }
   if (method === 'GET' && p === '/api/colleges/candidates') {
-    let defaults = []
-    try {
-      defaults = JSON.parse(fs.readFileSync(
-        path.join(app.projectRoot, 'workbench', 'config', 'college-matrix.json'), 'utf8')).default_colleges || []
-    } catch { defaults = [] }
-    return send(res, 200, { ok: true, items: metadata.getCollegeCandidates(app), source: app.contactsFile, defaults })
+    const plan = readCollegePlan(app)
+    return send(res, 200, { ok: true, items: plan.candidates,
+      source: app.contactsFile, defaults: plan.defaults,
+      candidate_count: plan.candidates.length, default_count: plan.defaults.length })
   }
   if (method === 'GET' && p === '/api/links/health') {
     const links = metadata.getLinks(db)
@@ -1808,13 +2112,18 @@ async function handle(req, res, db) {
     const row = dbx.get(db, 'tool_runs', trDelM[1])
     if (!row) return send(res, 404, { ok: false, reason: '运行记录不存在' })
     if (!apply) return send(res, 200, { ok: true, dry_run: true, applied: false,
-      preview: { delete_run: row.id, note: '只删运行记录，磁盘产出文件不动' } })
-    return send(res, 200, dbx.tx(db, () => {
+      preview: { delete_run: row.id, delete_log: !!runLogFile(row.log_path),
+        note: '只删运行记录与它的日志，磁盘产出文件不动' } })
+    const logFile = runLogFile(row.log_path)
+    dbx.tx(db, () => {
       db.prepare('DELETE FROM tool_runs WHERE id=?').run(row.id)
       events.logEvent(db, { actor, action: 'delete', target_table: 'tool_runs',
         target_id: row.id, old_value: row.tool_id })
-      return { ok: true, dry_run: false, applied: true, deleted: row.id }
-    }))
+    })
+    let logRemoved = false
+    if (logFile) { try { fs.unlinkSync(logFile); logRemoved = true } catch { logRemoved = false } }
+    return send(res, 200, { ok: true, dry_run: false, applied: true, deleted: row.id,
+      log_removed: logRemoved })
   }
   const toolM = p.match(/^\/api\/tools\/([^/]+)(?:\/(preview|run|runs|retry|inspect|profiles))?$/)
   if (toolM) {
@@ -2291,6 +2600,16 @@ async function handle(req, res, db) {
   }
   if (method === 'POST' && p === '/api/rollback') return send(res, 200, backup.rollbackPlan(app, body.name))
 
+  // ---- W20：运行日志体积与清理（logs/、工具日志、工具运行记录） ----
+  if (method === 'GET' && p === '/api/logs/stat') return send(res, 200, logStat())
+  if (method === 'POST' && p === '/api/logs/clean') {
+    const scope = String(body.scope || 'app')
+    if (!LOG_SCOPES.some(x => x.scope === scope) && scope !== 'all') {
+      return send(res, 400, { ok: false, reason: '不支持的范围' })
+    }
+    return send(res, 200, logClean(scope, Number(body.keep_days) || 0, apply))
+  }
+
   // ---- SOP / 备忘卡（与风险库分开：这里放经常查询的零散信息、文件入口、账号口径） ----
   if (method === 'GET' && p === '/api/sop-cards') {
     const cards = dbx.all(db,
@@ -2314,6 +2633,7 @@ async function handle(req, res, db) {
   }
   if (method === 'POST' && p === '/api/sop-cards') {
     const at = dbx.now()
+    const paths = bodyFilePaths(body)
     const row = {
       id: dbx.newId('sc'), kind: body.kind || 'memo',
       title: String(body.title || '').trim() || '未命名备忘',
@@ -2323,23 +2643,36 @@ async function handle(req, res, db) {
       sort_order: Number(body.sort_order) || 0, enabled: 1,
       created_at: at, updated_at: at
     }
-    if (!apply) return send(res, 200, { ok: true, dry_run: true, applied: false, preview: row })
+    if (!apply) return send(res, 200, { ok: true, dry_run: true, applied: false, preview: row, file_paths: paths })
     return send(res, 200, dbx.tx(db, () => {
       dbx.insert(db, 'sop_cards', row)
       const warnings = []
-      let files = []
-      let moved = null
+      const files = []
+      const moves = []
+      const displayNames = Array.isArray(body.display_names) ? body.display_names : []
+      for (let i = 0; i < paths.length; i++) {
+        try {
+          const r = library.addCardFile(app, db, row, paths[i], {
+            display_name: displayNames[i] || (i === 0 ? body.display_name : ''),
+            category: body.category,
+            note: body.note
+          })
+          files.push(r.file)
+          moves.push(r.moved || null)
+        } catch (e) { warnings.push(`${path.basename(paths[i])}：${e.message}`) }
+      }
       if (row.link_path) {
         try {
-          const r = library.addCardFile(app, db, row, row.link_path, { category: '旧卡片入口', note: '新建时按原路径复制进备忘库' })
-          files = [r.file]
-          moved = r.moved || null
+          const r = library.addCardFile(app, db, row, row.link_path, { category: '', note: '' })
+          files.push(r.file)
+          moves.push(r.moved || null)
           dbx.update(db, 'sop_cards', row.id, { link_path: '' })
         } catch (e) { warnings.push(e.message) }
       }
       events.logEvent(db, { actor, action: 'sopcard.create', target_table: 'sop_cards',
         target_id: row.id, new_value: row.title })
-      return { ok: true, dry_run: false, applied: true, row: { ...row, files }, moved, warnings }
+      return { ok: true, dry_run: false, applied: true, row: { ...row, files }, files,
+        moved: moves.find(x => x && x.moved) || null, warnings }
     }))
   }
 
@@ -2347,21 +2680,31 @@ async function handle(req, res, db) {
   if (sopFilesM && method === 'POST') {
     const card = dbx.get(db, 'sop_cards', sopFilesM[1])
     if (!card) return send(res, 404, { ok: false, reason: '备忘卡不存在' })
-    const srcRel = String(body.file_path || '').trim()
-    if (!srcRel) return send(res, 400, { ok: false, reason: '缺少 file_path' })
+    const paths = bodyFilePaths(body)
+    if (!paths.length) return send(res, 400, { ok: false, reason: '缺少 file_path / file_paths' })
     if (!apply) return send(res, 200, { ok: true, dry_run: true, applied: false,
-      preview: { card_id: card.id, file_path: srcRel, display_name: body.display_name || path.basename(srcRel) },
+      preview: { card_id: card.id, file_paths: paths,
+        display_names: paths.map(p => path.basename(p)) },
       note: '预览：确认后复制到备忘库；没有任务归属时，源文件移入 _待清理' })
     try {
       return send(res, 200, dbx.tx(db, () => {
-        const r = library.addCardFile(app, db, card, srcRel, {
-          display_name: body.display_name, category: body.category, note: body.note,
-          link_task_id: body.link_task_id || ''
-        })
-        events.logEvent(db, { actor, action: 'sopcard.add-file', target_table: 'sop_card_files',
-          target_id: r.file.id, new_value: `${card.title}｜${r.file.display_name}` })
-        return { ok: true, dry_run: false, applied: true, file: r.file, duplicate: r.duplicate,
-          moved: r.moved || null }
+        const files = []
+        const moves = []
+        const displayNames = Array.isArray(body.display_names) ? body.display_names : []
+        for (let i = 0; i < paths.length; i++) {
+          const r = library.addCardFile(app, db, card, paths[i], {
+            display_name: displayNames[i] || (i === 0 ? body.display_name : ''),
+            category: body.category, note: body.note,
+            link_task_id: body.link_task_id || ''
+          })
+          files.push(r.file)
+          moves.push(r.moved || null)
+          events.logEvent(db, { actor, action: 'sopcard.add-file', target_table: 'sop_card_files',
+            target_id: r.file.id, new_value: `${card.title}｜${r.file.display_name}` })
+        }
+        return { ok: true, dry_run: false, applied: true, files,
+          file: files[0], duplicate: files.length === 1 && !!files[0].duplicate,
+          moved: moves.find(x => x && x.moved) || null, moves }
       }))
     } catch (e) { return send(res, 400, { ok: false, reason: e.message }) }
   }
@@ -2373,6 +2716,12 @@ async function handle(req, res, db) {
     const allowed = ['display_name', 'category', 'doc_key', 'note']
     const patch = {}
     for (const k of allowed) if (Object.prototype.hasOwnProperty.call(body, k)) patch[k] = body[k]
+    // 只允许「解除关联」：绑定必须走 register-task，否则任务侧没有对应文件记录
+    if (Object.prototype.hasOwnProperty.call(body, 'link_task_id') && !String(body.link_task_id || '').trim()) {
+      patch.link_task_id = ''
+      patch.link_ref_id = ''
+      patch.sync_mode = ''
+    }
     if (!Object.keys(patch).length) return send(res, 400, { ok: false, reason: '没有可更新字段' })
     if (!apply) return send(res, 200, { ok: true, dry_run: true, applied: false, before: f, preview: patch })
     return send(res, 200, dbx.tx(db, () => {
@@ -2490,23 +2839,32 @@ async function handle(req, res, db) {
   if (method === 'GET' && p === '/api/library-items') {
     const items = dbx.all(db, 'SELECT * FROM library_items WHERE enabled=1 ORDER BY updated_at DESC, created_at DESC')
     const files = dbx.all(db, 'SELECT * FROM library_files ORDER BY version DESC, created_at DESC')
-    return send(res, 200, { ok: true, items: items.map(i => ({
-      ...i, files: files.filter(f => f.item_id === i.id),
-      current_file: files.find(f => f.item_id === i.id && Number(f.is_current) === 1) || null
-    })) })
+    return send(res, 200, { ok: true, items: items.map(i => {
+      const own = files.filter(f => f.item_id === i.id)
+      const currentFiles = own.filter(f => Number(f.is_current) === 1)
+      return {
+        ...i, files: own,
+        current_files: currentFiles,
+        current_file: currentFiles[0] || null
+      }
+    }) })
   }
   if (method === 'POST' && p === '/api/library-items') {
-    if (!body.file_path) return send(res, 400, { ok: false, reason: '缺少 file_path' })
+    const paths = bodyFilePaths(body)
+    if (!paths.length) return send(res, 400, { ok: false, reason: '缺少 file_path / file_paths' })
     if (!apply) return send(res, 200, { ok: true, dry_run: true, applied: false,
-      preview: { kind: body.kind || 'notice', title: body.title || path.basename(body.file_path),
-        number: body.number || '', year: body.year || '', file_path: body.file_path },
+      preview: { kind: body.kind || 'notice', title: body.title || path.basename(paths[0]),
+        number: body.number || '', year: body.year || '', file_paths: paths },
       note: '预览：确认后复制到资料库；无任务归属的原件默认移入 _待清理' })
     try {
       return send(res, 200, dbx.tx(db, () => {
-        const r = library.createLibraryItem(app, db, body, { sandboxRoot: body.sandbox_root || '' })
-        events.logEvent(db, { actor, action: 'library.add', target_table: 'library_items',
-          target_id: r.item.id, new_value: `${r.item.title}｜v${r.file.version || 1}` })
-        return { ok: true, dry_run: false, applied: true, item: r.item, file: r.file, moved: r.moved }
+        const r = library.createLibraryItem(app, db, { ...body, file_paths: paths }, { sandboxRoot: body.sandbox_root || '' })
+        for (const f of (r.files || [r.file])) {
+          events.logEvent(db, { actor, action: 'library.add', target_table: 'library_items',
+            target_id: r.item.id, new_value: `${r.item.title}｜v${f.version || 1}｜${f.display_name}` })
+        }
+        return { ok: true, dry_run: false, applied: true, item: r.item, file: r.file,
+          files: r.files || [r.file], moved: r.moved, moves: r.moves || [] }
       }))
     } catch (e) { return send(res, 400, { ok: false, reason: e.message }) }
   }
@@ -2528,18 +2886,32 @@ async function handle(req, res, db) {
   if (libFilesM && method === 'POST') {
     const item = dbx.get(db, 'library_items', libFilesM[1])
     if (!item) return send(res, 404, { ok: false, reason: '资料条目不存在' })
-    if (!body.file_path) return send(res, 400, { ok: false, reason: '缺少 file_path' })
+    const paths = bodyFilePaths(body)
+    if (!paths.length) return send(res, 400, { ok: false, reason: '缺少 file_path / file_paths' })
     if (!apply) return send(res, 200, { ok: true, dry_run: true, applied: false,
-      preview: { item_id: item.id, file_path: body.file_path, title: item.title } })
+      preview: { item_id: item.id, file_paths: paths, title: item.title,
+        companion: !!body.companion } })
     try {
       return send(res, 200, dbx.tx(db, () => {
-        const f = library.addLibraryFile(app, db, item, body.file_path, { note: body.note, display_name: body.display_name })
-        if (body.move_original !== false) {
-          try { library.moveToCleanup(app, db, folders.fromRel(app, body.file_path), item.title, {}) } catch { /* ignore */ }
+        const files = []
+        const moves = []
+        const displayNames = Array.isArray(body.display_names) ? body.display_names : []
+        for (let i = 0; i < paths.length; i++) {
+          const f = library.addLibraryFile(app, db, item, paths[i], {
+            note: body.note, display_name: displayNames[i] || (i === 0 ? body.display_name : ''),
+            category: body.category,
+            companion: !!body.companion || i > 0
+          })
+          files.push(f)
+          if (body.move_original !== false) {
+            try { moves.push(library.moveToCleanup(app, db, folders.fromRel(app, paths[i]), item.title, {})) }
+            catch (e) { moves.push({ moved: false, reason: e.message }) }
+          } else moves.push({ moved: false, reason: '保留原件' })
+          events.logEvent(db, { actor, action: 'library.add-version', target_table: 'library_files',
+            target_id: f.id, new_value: `${item.title}｜v${f.version}｜${f.display_name}` })
         }
-        events.logEvent(db, { actor, action: 'library.add-version', target_table: 'library_files',
-          target_id: f.id, new_value: `${item.title}｜v${f.version}` })
-        return { ok: true, dry_run: false, applied: true, item, file: f }
+        return { ok: true, dry_run: false, applied: true, item,
+          file: files[0], files, moved: moves[0] || null, moves }
       }))
     } catch (e) { return send(res, 400, { ok: false, reason: e.message }) }
   }
@@ -2552,8 +2924,9 @@ async function handle(req, res, db) {
     const row = { id: dbx.newId('rk'), code: body.code || '', title: body.title || '未命名风险',
       symptom: body.symptom || '', root_cause: body.root_cause || '',
       phase_code: body.phase_code || '', prevention_check_json: body.prevention_check_json || [],
+      keywords: body.keywords || '',
       happened_at: body.happened_at || at, happened_in_task: body.happened_in_task || '',
-      hit_count: 1, enabled: 1, created_at: at, updated_at: at }
+      hit_count: 1, enabled: 1, auto_add: body.auto_add ? 1 : 0, created_at: at, updated_at: at }
     if (!apply) return send(res, 200, { ok: true, dry_run: true, applied: false, preview: row })
     return send(res, 200, dbx.tx(db, () => {
       dbx.insert(db, 'risk_library', row)
@@ -2602,14 +2975,17 @@ async function handle(req, res, db) {
   if (method === 'POST' && syncCandidates) {
     const taskId = syncCandidates[1]
     if (!dbx.get(db, 'tasks', taskId)) return send(res, 404, { ok: false, reason: '任务不存在' })
-    const candidates = sortByCollege(metadata.getCollegeCandidates(app).filter(c => c.kind === 'college'))
-    // 默认只勾「核心 6 院」（config/college-matrix.json 可改），其余候选先列出来、不参与
-    let defaultColleges = []
-    try {
-      defaultColleges = JSON.parse(fs.readFileSync(
-        path.join(app.projectRoot, 'workbench', 'config', 'college-matrix.json'), 'utf8')).default_colleges || []
-    } catch { defaultColleges = [] }
-    const existing = new Set(dbx.all(db, 'SELECT college FROM task_colleges WHERE task_id=?', taskId).map(r => r.college))
+    // 2026-12-04：所有「是否候选=是」的单位都进矩阵；默认参选自动勾上，其余只加载不参与。
+    const plan = readCollegePlan(app)
+    const candidates = plan.candidates
+    const defaultColleges = plan.defaults
+    const aliasTo = new Map()
+    for (const c of candidates) {
+      aliasTo.set(c.college, c.college)
+      for (const a of (c.aliases || [])) aliasTo.set(a, c.college)
+    }
+    const existing = new Set(dbx.all(db, 'SELECT college FROM task_colleges WHERE task_id=?', taskId)
+      .map(r => aliasTo.get(r.college) || r.college))
     const cst = collegeDefaultStates()
     const toAdd = candidates.filter(c => !existing.has(c.college)).map(c => ({
       college: c.college, mode: '',
@@ -2629,7 +3005,7 @@ async function handle(req, res, db) {
         })
       }
       events.logEvent(db, { actor, action: 'sync-candidates', target_table: 'task_colleges',
-        target_id: taskId, new_value: `新增 ${toAdd.length} 个候选学院（默认参与 ${toAdd.filter(x => x.selected).length} 个）` })
+        target_id: taskId, new_value: `新增 ${toAdd.length} 个候选单位（默认参与 ${toAdd.filter(x => x.selected).length} 个）` })
       return { ok: true, dry_run: false, applied: true, added: toAdd.length,
         selected: toAdd.filter(x => x.selected).length, items: toAdd, defaults: defaultColleges }
     }))
@@ -2928,7 +3304,7 @@ async function handle(req, res, db) {
       return (!range.from || d >= range.from) && (!range.to || d <= range.to)
     }
     const items = calTasks.filter(inRange)
-    const outside = range.mode === 'all' ? [] : calTasks.filter(t => t.due_at && !inRange(t))
+    const outside = range.mode === 'all' ? [] : calTasks.filter(t => t.due_at && !inRange(t) && !t.archived_at && !t.archive_path)
     const days = {}
     for (const t of items) {
       if (!t.due_at) continue
@@ -2944,6 +3320,22 @@ async function handle(req, res, db) {
       total: items.length, task_total: calTasks.length,
       ranges: cal.ranges || [], legend: cal.legend || [], week_start: cal.week_start ?? 1 })
   }
+
+  // ---- 本周任务速览导出：按“周一至周五 + 校历周次”生成可直接粘贴的纯文本 ----
+  if (method === 'POST' && p === '/api/calendar/week-export') {
+    const plan = weekExportPlan(db, app, metadata.getCalendarConfig(app))
+    const name = `${plan.from}_${plan.title.replace(/[\\/:*?"<>|]/g, '_')}.md`
+    const dir = path.join(app.projectRoot, 'export', '周速览')
+    const abs = path.join(dir, name)
+    if (!apply) return send(res, 200, { ok: true, dry_run: true, applied: false, ...plan, path: folders.toRel(app, abs) })
+    fs.mkdirSync(dir, { recursive: true })
+    fs.writeFileSync(abs, plan.content, 'utf8')
+    events.logEvent(db, { actor, action: 'export-week-brief', target_table: 'tasks',
+      target_id: '', new_value: plan.title, source_ref: folders.toRel(app, abs) })
+    return send(res, 200, { ok: true, dry_run: false, applied: true, ...plan,
+      path: folders.toRel(app, abs), abs_path: abs })
+  }
+
 
   // ---- 工具归属任务推断：命中已绑定文件夹 → 自动归属；否则给候选让人工选 ----
   if (method === 'POST' && p === '/api/files/resolve-task') {
@@ -2977,17 +3369,26 @@ async function handle(req, res, db) {
     if (/[&|<>^"']/.test(abs)) return send(res, 400, { ok: false, reason: '路径包含不支持的字符，未执行打开' })
     const isDir = fs.statSync(abs).isDirectory()
     const reveal = !!body.reveal
-    // 目录统一走 cmd start：比 explorer.exe 直接传目录更稳，单实例 Explorer 不会再吞掉打开请求。
-    // 文件的“打开所在文件夹”也只打开父目录；不要依赖 explorer /select（单实例下同样可能无窗口）。
-    let cmd = 'cmd.exe', args = ['/c', 'start', '', abs]
-    if (reveal && !isDir) { cmd = 'cmd.exe'; args = ['/c', 'start', '', path.dirname(abs)] }
+    // 目录统一走 open-path.ps1：始终用 explorer.exe /n 开新窗口。
+    // 旧实现枚举已有窗口并“激活”，但隐藏/其他虚拟桌面窗口会假成功，已废弃。
     try {
-      const child = spawn(cmd, args, { detached: true, stdio: 'ignore', windowsHide: true })
-      child.unref()
+      const psArgs = ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File',
+        path.join(__dirname, 'scripts', 'open-path.ps1'), '-Path', abs]
+      if (reveal) psArgs.push('-Reveal')
+      const r = spawnSync('powershell.exe', psArgs, {
+        encoding: 'utf8', windowsHide: true, timeout: 8000
+      })
+      if (r.error) throw r.error
+      const out = String(r.stdout || '').trim()
+      if (r.status !== 0) {
+        return send(res, 500, { ok: false, reason: `打开失败（${r.status}）：${(r.stderr || out || '').slice(0, 200)}` })
+      }
+      const mode = out.split(/\r?\n/).filter(Boolean).pop() || 'opened'
+      if (mode === 'missing') return send(res, 404, { ok: false, reason: '文件或目录不存在：' + rel })
+      return send(res, 200, { ok: true, opened: rel, reveal, kind: isDir ? 'dir' : 'file', mode })
     } catch (e) {
       return send(res, 500, { ok: false, reason: '打开失败：' + e.message })
     }
-    return send(res, 200, { ok: true, opened: rel, reveal, kind: isDir ? 'dir' : 'file' })
   }
 
   // ---- 任务文件夹 / 文件登记 / 归档 / 线索（三段路由，放在任务详情之前） ----
@@ -3039,12 +3440,23 @@ async function handle(req, res, db) {
         existingPaths.add(String(row.file_path || ''))
         if (row.file_sha256 && !refBySha.has(row.file_sha256)) refBySha.set(row.file_sha256, row.id)
       }
+      // 手动取消过的登记：同一路径 + 同一内容不再扫描回来。
+      // 文件被改写（sha 变化）或换路径时仍会重新成为候选。
+      const ignoredRows = dbx.all(db,
+        'SELECT file_path,file_sha256 FROM file_ignores WHERE task_id=?', taskId)
+      const ignoreKey = (p, sha) => `${String(p || '').replace(/\\/g, '/').toLowerCase()}\u0000${String(sha || '').toLowerCase()}`
+      const ignoredKeys = new Set(ignoredRows.map(r => ignoreKey(r.file_path, r.file_sha256)))
       const seenPaths = new Set(existingPaths)
       const shaOwner = new Map()
       const candidates = []
       const duplicates = []
+      const ignored = []
       for (const it of scanned.items) {
         const p = String(it.file_path || '')
+        if (ignoredKeys.has(ignoreKey(p, it.file_sha256))) {
+          ignored.push({ ...it, reason: 'manually_ignored' })
+          continue
+        }
         if (seenPaths.has(p)) { duplicates.push({ ...it, reason: 'already_registered_path' }); continue }
         seenPaths.add(p)
         let owner = refBySha.get(it.file_sha256) || ''
@@ -3060,16 +3472,19 @@ async function handle(req, res, db) {
       const summary = { scanned_dirs: scanned.dirs, keywords: scanned.keywords,
         window_days: scanned.window_days,
         candidates: candidates.length, duplicates: duplicates.length,
+        ignored: ignored.length,
+        too_large: scanned.too_large || 0,
+        video: scanned.video_count || 0,
         unique_contents: new Set(scanned.items.map(x => x.file_sha256)).size,
         filtered: scanned.skipped.length, errors: scanned.errors.length,
         sources: Array.from(new Set(scanned.items.map(x => x.source))) }
       if (!apply) {
         return send(res, 200, { ok: true, dry_run: true, applied: false, summary,
-          candidates, duplicates,
+          candidates, duplicates, ignored,
           filtered_sample: scanned.skipped.slice(0, 30), errors: scanned.errors.slice(0, 10),
           roots: { college: scanned.scanned_root, task: scanned.task_root,
             download: scanned.download_root, pictures: scanned.image_roots },
-          note: '只扫描不写盘；确认后 dry_run:false 才登记（登记也不移动原文件）'
+          note: '只扫描不写盘；手动取消过的同路径同内容会跳过；确认后 dry_run:false 才登记（登记也不移动原文件）'
         })
       }
       const outScan = dbx.tx(db, () => {
@@ -3193,6 +3608,35 @@ async function handle(req, res, db) {
     }
   }
 
+  // ---- 按任务文件夹磁盘现状更新登记（手动新建子文件夹/移动/改名后使用） ----
+  const syncFolderM = p.match(/^\/api\/tasks\/([^/]+)\/files\/sync-folder$/)
+  if (syncFolderM && method === 'POST') {
+    const taskId = syncFolderM[1]
+    const task = dbx.get(db, 'tasks', taskId)
+    if (!task) return send(res, 404, { ok: false, reason: '任务不存在' })
+    if (task.is_routine || task.archive_policy === 'none') {
+      return send(res, 400, { ok: false, reason: '例程任务不做任务文件夹登记同步' })
+    }
+    const refs = dbx.all(db, 'SELECT * FROM file_refs WHERE task_id=? ORDER BY registered_at DESC', taskId)
+    const plan = folders.planTaskFolderSync(app, task, refs, { sandboxRoot: body.sandbox_root || '' })
+    if (!apply) {
+      return send(res, 200, {
+        ok: true, dry_run: true, applied: false, task_folder: plan.task_folder,
+        summary: plan.summary,
+        added: plan.added.map(x => ({ file_path: x.file_path, original_name: x.original_name, folder_role: x.folder_role })),
+        moved: plan.moved.map(x => ({ ref_id: x.ref.id, from: x.ref.file_path, to: x.item.file_path })),
+        updated: plan.updated.map(x => ({ ref_id: x.ref.id, file_path: x.item.file_path })),
+        missing: plan.missing.map(x => ({ ref_id: x.ref.id, from: x.from })),
+        errors: plan.errors,
+        note: '只对比磁盘现状，不写库、不动文件；确认后才更新登记'
+      })
+    }
+    const out = dbx.tx(db, () => applyTaskFolderSync(db, taskId, plan, actor))
+    return send(res, 200, { ok: true, dry_run: false, applied: true, task_folder: plan.task_folder,
+      ...out, errors: plan.errors,
+      note: '已按任务文件夹当前结构更新登记；归档会保留子文件夹层级' })
+  }
+
   // ---- 经费报账：票据登记（文件 / 文件夹 / zip / rar 都可以） ----
   const receiptM = p.match(/^\/api\/tasks\/([^/]+)\/receipts$/)
   if (receiptM) {
@@ -3276,7 +3720,10 @@ async function handle(req, res, db) {
       const abs = folders.fromRel(app, rel)
       if (!fs.existsSync(abs)) return send(res, 400, { ok: false, reason: '文件不存在', file_path: rel })
       const sha = folders.hashFile(abs)
-      const dup = dbx.one(db, 'SELECT id FROM file_refs WHERE task_id=? AND file_sha256=?', taskId, sha)
+      // 同内容判重：只认主档或指向现存主档的副本；指向已删主档的孤儿副本不算数
+      const dup = dbx.one(db,
+        "SELECT id FROM file_refs WHERE task_id=? AND file_sha256=? AND (duplicate_of='' OR duplicate_of IS NULL OR duplicate_of IN (SELECT id FROM file_refs))",
+        taskId, sha)
       if (dup) return send(res, 200, { ok: true, applied: false, duplicate: true, duplicate_of: dup.id,
         note: '同内容已登记，跳过（sha256 判重）' })
       const st = fs.statSync(abs)
@@ -3291,9 +3738,21 @@ async function handle(req, res, db) {
       if (!apply) return send(res, 200, { ok: true, dry_run: true, applied: false, preview: item })
       const out = dbx.tx(db, () => {
         const row = registerFileRef(db, taskId, item, actor)
+        // 手动重新登记 = 明确还要它：清掉之前「取消登记」留下的扫描忽略记录，以后不再被自动跳过
+        let unignored = 0
+        try {
+          const normP = p => String(p || '').replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
+          const wantP = normP(rel), wantSha = String(sha || '').toLowerCase()
+          for (const ig of dbx.all(db, 'SELECT id, file_path, file_sha256 FROM file_ignores WHERE task_id=?', taskId)) {
+            if (String(ig.file_sha256 || '').toLowerCase() !== wantSha) continue
+            if (normP(ig.file_path) !== wantP) continue
+            db.prepare('DELETE FROM file_ignores WHERE id=?').run(ig.id)
+            unignored++
+          }
+        } catch { /* 清忽略失败不影响登记本身 */ }
         events.logEvent(db, { actor, action: 'register-file', target_table: 'file_refs',
-          target_id: row.id, new_value: item.original_name, source_ref: item.source_ref })
-        return { ok: true, dry_run: false, applied: true, row }
+          target_id: row.id, new_value: item.original_name + (unignored ? '（手动重新登记，已取消扫描忽略）' : ''), source_ref: item.source_ref })
+        return { ok: true, dry_run: false, applied: true, row, unignored }
       })
       // 第一个过程文件到位时才建任务文件夹（D88），并把结果告诉调用方
       const folder = ensureFolderOnFirstFile(app, db, taskId, body.sandbox_root, actor)
@@ -3321,6 +3780,48 @@ async function handle(req, res, db) {
     }
   }
 
+  // ---- 三处副本校准：打开任务文件区时 dry-run，用户确认后再覆盖 ----
+  const copyM = p.match(/^\/api\/tasks\/([^/]+)\/copies\/(check|calibrate)$/)
+  if (copyM) {
+    const taskId = copyM[1], action = copyM[2]
+    const task = dbx.get(db, 'tasks', taskId)
+    if (!task) return send(res, 404, { ok: false, reason: '任务不存在' })
+    if (task.is_routine || task.archive_policy === 'none') {
+      return send(res, 400, { ok: false, reason: '例程任务不做三处副本校准' })
+    }
+    let refs = dbx.all(db, 'SELECT * FROM file_refs WHERE task_id=? ORDER BY registered_at DESC', taskId)
+    const dry = action === 'check' || !apply
+    // 路径可能被人工移动：先按磁盘现状识别「旧路径不在了、同内容/同名文件出现在新路径」。
+    // 检查时只报告；校准时先把登记路径跟过去，再做哈希同步，避免把移动当成删除。
+    const relocate = folders.planTaskFolderSync(app, task, refs, {
+      sandboxRoot: body.sandbox_root || ''
+    })
+    let relocated = { added: 0, moved: 0, updated: 0 }
+    if (!dry && (relocate.moved.length || relocate.updated.length)) {
+      dbx.tx(db, () => { relocated = applyTaskFolderSync(db, taskId, relocate, actor, { include_added: false }) })
+      refs = dbx.all(db, 'SELECT * FROM file_refs WHERE task_id=? ORDER BY registered_at DESC', taskId)
+    }
+    const out = folders.reconcileTaskCopies(app, task, refs, {
+      sandboxRoot: body.sandbox_root || '', dry_run: dry
+    })
+    if (!dry && out.updates.length) {
+      dbx.tx(db, () => {
+        for (const u of out.updates) dbx.update(db, 'file_refs', u.id, u)
+        events.logEvent(db, { actor, action: 'calibrate-copies', target_table: 'file_refs',
+          target_id: taskId, new_value: `校准 ${out.updates.length} 个文件的三处副本` })
+      })
+    }
+    return send(res, 200, {
+      ok: true, dry_run: dry, applied: !dry,
+      checked: refs.length,
+      plans: out.plans, updates: out.updates, conflicts: out.conflicts, errors: out.errors,
+      moved: relocate.moved.map(x => ({ ref_id: x.ref.id, from: x.ref.file_path, to: x.item.file_path })),
+      missing: out.missing || [], relocated,
+      note: dry ? '只检查、没有改文件；路径移动会单独列出，点“立即校准”会先跟随新路径；手动删掉的副本不会重建'
+        : '已按最新修改的一份统一任务主档与现存副本；人工删掉/移走的副本不会被重建'
+    })
+  }
+
   // ---- 最终归档：过程文件可选（无过程文件也能归档）+ 任务记录进「任务总账」 ----
   const archM = p.match(/^\/api\/tasks\/([^/]+)\/archive\/(preview|apply)$/)
   if (archM) {
@@ -3332,9 +3833,18 @@ async function handle(req, res, db) {
     }
     let refs = dbx.all(db, 'SELECT * FROM file_refs WHERE task_id=? ORDER BY registered_at DESC', taskId)
     const ch = chain.chainOf(db, taskId)
+    // 归档前先按磁盘现状识别人工移动/改名：显式「更新任务文件」会新增未登记文件，
+    // 这里只跟随已登记文件的新路径，避免把未确认的新文件悄悄拉进归档。
+    const folderSync = folders.planTaskFolderSync(app, task, refs, {
+      sandboxRoot: body.sandbox_root || ''
+    })
+    const doApplyArchive = action === 'apply' && !!apply
+    if (doApplyArchive && (folderSync.moved.length || folderSync.updated.length)) {
+      dbx.tx(db, () => applyTaskFolderSync(db, taskId, folderSync, actor, { include_added: false }))
+      refs = dbx.all(db, 'SELECT * FROM file_refs WHERE task_id=? ORDER BY registered_at DESC', taskId)
+    }
     // 归档前先校准副本：只动任务登记过的副本，不碰备忘库/资料库/归档目录。
     // 预览时只算计划；确认执行时才真正覆盖任务文件夹主档。
-    const doApplyArchive = action === 'apply' && !!apply
     const copySync = folders.reconcileTaskCopies(app, task, refs, {
       sandboxRoot: body.sandbox_root || '', dry_run: !doApplyArchive
     })
@@ -3353,6 +3863,27 @@ async function handle(req, res, db) {
         reason: '归档前任务主档校准未成功，已停止归档；请关闭正在打开的文件或检查权限后重试',
         copy_sync: copySync })
     }
+    // 归档前清掉任务文件夹内部的同内容重复副本：只保留主档/已勾选的那一份，
+    // 其余移入 _待清理/<任务>/重复副本。预览只算计划，确认时才真正移动。
+    const internalDup = folders.moveTaskInternalDuplicates(app, task, refs, {
+      sandboxRoot: body.sandbox_root || '', dry_run: !doApplyArchive
+    })
+    if (doApplyArchive && internalDup.moved.length) {
+      dbx.tx(db, () => {
+        for (const m of internalDup.moved) {
+          if (!m.ref_id) continue
+          const ref = dbx.one(db, 'SELECT * FROM file_refs WHERE id=?', m.ref_id)
+          if (!ref) continue
+          dbx.update(db, 'file_refs', ref.id, {
+            file_path: m.trash_path, folder_role: 'trash', selected_for_archive: 0,
+            note: ((ref.note || '') + '；归档前发现同内容重复副本，移入待清理').replace(/^；/, '')
+          })
+        }
+        events.logEvent(db, { actor, action: 'clean-internal-duplicates', target_table: 'file_refs',
+          target_id: taskId, new_value: `移入待清理 ${internalDup.moved.length} 个任务内重复副本` })
+      })
+      refs = dbx.all(db, 'SELECT * FROM file_refs WHERE task_id=? ORDER BY registered_at DESC', taskId)
+    }
     // 显式传 file_ids=[] 表示「本次不归档任何过程文件」，不再回落到勾选项
     const chosen = Array.isArray(body.file_ids)
       ? refs.filter(r => body.file_ids.includes(r.id))
@@ -3360,6 +3891,7 @@ async function handle(req, res, db) {
     const plan = folders.planArchive(app, task, chosen.map(x => ({ ...x, selected_for_archive: 1 })), {
       chain_length: ch.length, sandboxRoot: body.sandbox_root || ''
     })
+    plan.internal_duplicates = internalDup.moved
     // 只清理真正进入归档计划（任务文件夹内）的文件所对应的外部副本；
     // 任务文件夹外的旧登记既不归档，也不应在预览里被清走。
     const cleanupMainIds = new Set(plan.files.map(f => f.id))
@@ -3374,6 +3906,21 @@ async function handle(req, res, db) {
     }
     if (copySync.errors.length) {
       warnings.push(`副本校准有 ${copySync.errors.length} 个失败，归档会以任务文件夹当前文件为准`)
+    }
+    if (folderSync.moved.length) {
+      warnings.push(`检测到 ${folderSync.moved.length} 个登记文件被人工移动，归档时会跟随新路径`)
+    }
+    if (folderSync.added.length) {
+      warnings.push(`任务文件夹里有 ${folderSync.added.length} 个未登记文件/子目录；归档前先点「更新任务文件」，否则不会进入归档`)
+    }
+    if (folderSync.missing.length) {
+      warnings.push(`${folderSync.missing.length} 个登记文件已不在任务文件夹，归档时会跳过，不会报错`)
+    }
+    if (internalDup.moved.length) {
+      warnings.push(`任务文件夹内有 ${internalDup.moved.length} 个同内容重复副本，归档前会移入 _待清理/重复副本`)
+    }
+    if (internalDup.errors.length) {
+      warnings.push(`任务内重复副本清理有 ${internalDup.errors.length} 个失败，文件仍留在原处`)
     }
     if (!chosen.length) {
       warnings.push('本次不带过程文件：只把任务记录写进「任务总账」，不动任何文件、不建空目录')
@@ -3404,8 +3951,14 @@ async function handle(req, res, db) {
         task_folder: plan.task_folder || '',
         archive_path: plan.files.length ? plan.archive_path : '',
         planned_archive_path: plan.archive_path, exists: plan.exists, files: plan.files,
+        dirs: plan.dirs || [],
         ledger_path: lp.rel, ledger_anchor: `entry:${taskId}`,
         warnings, copy_sync: copySync, copy_cleanup: copyCleanupPreview,
+        internal_duplicates: internalDup.moved,
+        folder_sync: { summary: folderSync.summary,
+          moved: folderSync.moved.map(x => ({ ref_id: x.ref.id, from: x.ref.file_path, to: x.item.file_path })),
+          added: folderSync.added.map(x => x.file_path),
+          missing: folderSync.missing.map(x => ({ ref_id: x.ref.id, from: x.from })) },
         note: '过程文件为可选项：没有过程文件也能归档，任务与经过会写进任务总账；归档前会先校准多副本版本' })
     }
     if (action === 'apply' && method === 'POST') {
@@ -3432,7 +3985,7 @@ async function handle(req, res, db) {
         : { archive_path: '', copied: 0, skipped: 0, manifest_path: '', copied_list: [] }
       // 归档成功后才清外部副本，避免归档失败却先把原文件搬走。
       const archiveOk = !hasFiles || (r.copied_list && !r.copied_list.some(x => ['error', 'copy_hash_mismatch', 'source_error', 'missing_source'].includes(x.result)))
-      let copyCleanup = { moved: [], skipped: [], errors: [] }
+      let copyCleanup = { moved: [], partial: [], skipped: [], errors: [] }
       let memoCleanup = { checked: 0, moved: [], skipped: [], errors: [] }
       if (archiveOk) {
         const cleanupSkipAfter = copyCleanupSkipSet(db, app, taskId)
@@ -3446,6 +3999,9 @@ async function handle(req, res, db) {
           })
           if (copyCleanup.errors.length) {
             warnings.push(`副本清理有 ${copyCleanup.errors.length} 个失败，文件仍留在原处`)
+          }
+          if ((copyCleanup.partial || []).length) {
+            warnings.push(`${copyCleanup.partial.length} 个源文件被占用或权限拦住：副本已放进待清理，原件暂时没删掉`)
           }
           if (copyCleanup.skipped.length) {
             warnings.push(`${copyCleanup.skipped.length} 个副本仍被其他任务或收集器引用，未搬走`)
@@ -3486,8 +4042,8 @@ async function handle(req, res, db) {
           if (f.size_bytes != null) patch.size_bytes = f.size_bytes
           dbx.update(db, 'file_refs', f.id, patch)
         }
-        // 外部副本已经移入 _待清理：把登记路径改到清理位置，避免界面继续指着不存在的旧路径。
-        for (const m of copyCleanup.moved || []) {
+        // 外部副本已经移入 _待清理（或已复制但原件被占用）：把登记路径改到清理位置，避免界面继续指着不存在的旧路径。
+        for (const m of [...(copyCleanup.moved || []), ...(copyCleanup.partial || [])]) {
           const ref = dbx.one(db, 'SELECT * FROM file_refs WHERE id=?', m.ref_id)
           if (!ref) continue
           const oldAbs = folders.fromRel(app, m.source_path)
@@ -3510,6 +4066,7 @@ async function handle(req, res, db) {
           archived_count: r.archived_count ?? r.copied, hash_changed: r.hash_changed || 0,
           copy_sync: copySync, copy_cleanup: copyCleanup,
           memo_sync: memoSync, memo_cleanup: memoCleanup,
+          internal_duplicates: internalDup.moved,
           has_files: hasFiles, chain_length: ch.length,
           warnings, ledger_path: lp.rel, ledger_anchor: `entry:${taskId}` }
       })
@@ -3518,6 +4075,85 @@ async function handle(req, res, db) {
       return send(res, 200, { ...result, ledger_path: lg.path, ledger_bytes: lg.bytes,
         ledger_entries: lg.entries })
     }
+  }
+
+  // ---- 已归档任务「恢复编辑」：归档目录里的文件搬回任务文件夹，任务回到进行中，总账撤掉这条 ----
+  const unarchM = p.match(/^\/api\/tasks\/([^/]+)\/unarchive$/)
+  if (unarchM && method === 'POST') {
+    const taskId = unarchM[1]
+    const task = dbx.get(db, 'tasks', taskId)
+    if (!task) return send(res, 404, { ok: false, reason: '任务不存在' })
+    if (task.is_routine || task.archive_policy === 'none') {
+      return send(res, 400, { ok: false, reason: '例程任务没有最终归档，不需要恢复' })
+    }
+    const archiveRows = dbx.all(db, 'SELECT * FROM archive_records WHERE task_id=? ORDER BY archived_at DESC', taskId)
+    if (!(task.archived_at || task.archive_path || archiveRows.length)) {
+      return send(res, 400, { ok: false, reason: '这条任务还没有归档' })
+    }
+    const rec = archiveRows[0] || {}
+    const arcRel = String(task.archive_path || rec.archive_path || '').trim()
+    // 原任务文件夹：归档时 tasks.folder_path 保留；没有就退回 task_folders 里登记的主文件夹
+    let tfRel = String(task.folder_path || '').trim()
+    if (!tfRel) {
+      const fr = dbx.one(db, "SELECT folder_path FROM task_folders WHERE task_id=? AND role='main' AND folder_path<>'' ORDER BY created_at LIMIT 1", taskId)
+      tfRel = String((fr && fr.folder_path) || '')
+    }
+    const sb = body.sandbox_root || ''
+    const r = folders.roots(app, { sandboxRoot: sb })
+    const t0 = { ...task, archive_path: arcRel, folder_path: tfRel }
+    const plan = folders.restoreArchivedFiles(app, t0, { dry_run: true, sandboxRoot: sb, archive_path: arcRel, task_folder: tfRel })
+    if (!apply) {
+      return send(res, 200, { ok: true, dry_run: true, applied: false, ...plan,
+        note: '预览：归档目录里的文件会搬回任务文件夹，任务回到进行中，任务总账撤掉这一条' })
+    }
+    const moved = folders.restoreArchivedFiles(app, t0, { dry_run: false, sandboxRoot: sb, archive_path: arcRel, task_folder: tfRel })
+    if (moved.errors && moved.errors.length) {
+      return send(res, 500, { ok: false, applied: false,
+        reason: `有 ${moved.errors.length} 个文件没能搬回任务文件夹：${moved.errors[0].error}`, restore: moved })
+    }
+    const movedMap = new Map((moved.files || []).map(f => [String(f.archive_rel || '').toLowerCase(), f.rel]))
+    const tfRelNow = String(moved.task_folder || tfRel || '').trim()
+    const tfAbsNow = tfRelNow ? r.abs(tfRelNow) : ''
+    const arcAbs = arcRel ? r.abs(arcRel) : ''
+    const out = dbx.tx(db, () => {
+      // 登记指回任务文件夹：folder_role=archive 恢复成 main（票据子目录恢复 receipt）
+      let restoredRefs = 0
+      if (arcAbs) {
+        const refs = dbx.all(db, 'SELECT * FROM file_refs WHERE task_id=?', taskId)
+        for (const ref of refs) {
+          const refAbs = folders.fromRel(app, ref.file_path)
+          const relRaw = path.relative(arcAbs, refAbs)
+          if (!relRaw || relRaw.startsWith('..') || path.isAbsolute(relRaw)) continue
+          const key = relRaw.split(path.sep).join('/').toLowerCase()
+          const newRel = movedMap.get(key)
+          if (!newRel) continue
+          dbx.update(db, 'file_refs', ref.id, {
+            file_path: folders.toRel(app, path.join(tfAbsNow, newRel)),
+            folder_role: /^票据\//.test(newRel) ? 'receipt' : 'main',
+            note: String(ref.note || '').replace(/；最终归档$/, '')
+          })
+          restoredRefs++
+        }
+      }
+      db.prepare('DELETE FROM archive_records WHERE task_id=?').run(taskId)
+      const at = dbx.now()
+      const folderExists = tfAbsNow && fs.existsSync(tfAbsNow)
+      const patch = { status: 'doing', closed_at: '', close_mode: '', archived_at: '', archive_path: '', updated_at: at }
+      if (folderExists && tfRelNow) patch.folder_path = tfRelNow
+      dbx.update(db, 'tasks', taskId, patch)
+      const frow = dbx.one(db, "SELECT * FROM task_folders WHERE task_id=? AND role='main'", taskId)
+      if (frow && tfAbsNow) dbx.update(db, 'task_folders', frow.id, { exists_on_disk: folderExists ? 1 : 0 })
+      events.logEvent(db, { actor, action: 'unarchive', target_table: 'tasks', target_id: taskId,
+        new_value: `恢复编辑：搬回 ${(moved.files || []).length} 个文件，任务回到进行中` })
+      return { ok: true, dry_run: false, applied: true, moved_files: (moved.files || []).length,
+        restored_refs: restoredRefs, task_folder: tfRelNow,
+        archive_dir_removed: !!moved.archive_dir_removed }
+    })
+    try {
+      const lg = ledger.rebuild(db, app, { dry_run: false, sandboxRoot: sb })
+      out.ledger_path = lg.path
+    } catch { /* 总账写失败不影响恢复，可手动重建 */ }
+    return send(res, 200, out)
   }
 
   // ---- 任务总账：查询 / 重建（一任务一条记录，含经过与过程文件地址） ----
@@ -3581,14 +4217,78 @@ async function handle(req, res, db) {
   if (frM && method === 'DELETE') {
     const row = dbx.get(db, 'file_refs', frM[1])
     if (!row) return send(res, 404, { ok: false, reason: '文件登记不存在' })
+    const deleteCopy = body.delete_copy === true || body.delete_copy === 1 || body.delete_copy === '1'
+    const task = dbx.get(db, 'tasks', row.task_id)
+    const copyAbs = row.file_path ? folders.fromRel(app, row.file_path) : ''
+    // 用登记路径与任务文件夹路径做同格式前缀比较：两者都来自 file_refs/tasks，
+    // 正常是项目内相对路径；不要再用 taskAbs+sandboxRoot 拼一次，否则测试沙箱会变成
+    // workbench/data/_sandbox/x/workbench/data/_sandbox/x/...，误判成“不在任务文件夹”。
+    const normP = (x) => String(x || '').replace(/\\/g, '/').replace(/\/+$/, '')
+    const taskFolder = normP(task?.folder_path)
+    const fileP = normP(row.file_path)
+    const copyInTask = !!taskFolder && !!fileP &&
+      fileP.toLowerCase().startsWith(taskFolder.toLowerCase() + '/')
+    let copyExists = false
+    try { copyExists = copyInTask && fs.existsSync(copyAbs) && fs.statSync(copyAbs).isFile() } catch { /* 当不存在 */ }
     if (!apply) return send(res, 200, { ok: true, dry_run: true, applied: false,
-      preview: { delete_registration: row.id, note: '只删除登记记录，磁盘文件不动' } })
-    return send(res, 200, dbx.tx(db, () => {
+      preview: { delete_registration: row.id, delete_copy: deleteCopy,
+        copy_path: row.file_path || '', copy_in_task_folder: copyInTask,
+        copy_exists: copyExists,
+        note: deleteCopy
+          ? '删除登记，并尝试删除任务文件夹内的副本；QQ_files 原文件不动'
+          : '只删除登记记录，磁盘文件不动' } })
+    const out = dbx.tx(db, () => {
+      // 手动取消 = 这个任务不再要它：同路径同内容不再扫描回来（只影响自动扫描，手动登记仍可随时重新登记）。
+      // 收进任务后登记路径是任务文件夹副本，原始来源另存在 source_path；两边都记，
+      // 否则下次扫描 QQ_files 原文件时还会被重新登记。
+      const ignoreSha = String(row.file_sha256 || '')
+      // 同内容副本登记（不同路径的同一份内容）跟着主档一起撤：它们的路径也一并忽略，
+      // 否则主档取消后副本路径会被扫描成新的主档再回来；留下的孤儿副本还会挡住手动重新登记。
+      const childDups = ignoreSha
+        ? dbx.all(db, 'SELECT id, file_path, source_path FROM file_refs WHERE task_id=? AND duplicate_of=?', row.task_id, row.id)
+        : []
+      const ignorePaths = [...new Set([
+        row.file_path, row.source_path,
+        ...childDups.flatMap(c => [c.file_path, c.source_path])
+      ].map(x => String(x || '')).filter(Boolean))]
+      let ignored = 0
+      if (ignoreSha) {
+        for (const pth of ignorePaths) {
+          const existed = dbx.one(db,
+            'SELECT id FROM file_ignores WHERE task_id=? AND file_path=? AND file_sha256=?',
+            row.task_id, pth, ignoreSha)
+          if (existed) continue
+          dbx.insert(db, 'file_ignores', {
+            id: dbx.newId('fi'), task_id: row.task_id,
+            file_path: pth, file_sha256: ignoreSha,
+            original_name: row.original_name || '', ignored_by: actor,
+            ignored_at: dbx.now(), note: '手动取消登记；同路径同内容不再扫描'
+          })
+          ignored++
+        }
+      }
+      for (const c of childDups) db.prepare('DELETE FROM file_refs WHERE id=?').run(c.id)
       db.prepare('DELETE FROM file_refs WHERE id=?').run(row.id)
       events.logEvent(db, { actor, action: 'delete', target_table: 'file_refs',
         target_id: row.id, old_value: row.original_name })
-      return { ok: true, dry_run: false, applied: true, deleted: row.id }
-    }))
+      return { ok: true, dry_run: false, applied: true, deleted: row.id,
+        ignored, removed_duplicates: childDups.length, copy_deleted: false, copy_path: row.file_path || '', copy_error: '' }
+    })
+    if (deleteCopy) {
+      if (!copyInTask) {
+        out.copy_error = '登记路径不在任务文件夹内，未删除磁盘文件'
+      } else if (!copyExists) {
+        out.copy_error = '任务文件夹里已经没有这份副本'
+      } else {
+        try {
+          fs.rmSync(copyAbs, { force: true })
+          out.copy_deleted = true
+        } catch (err) {
+          out.copy_error = `删除副本失败：${err.message}`
+        }
+      }
+    }
+    return send(res, 200, out)
   }
 
   // ---- 例程日程（M6c）----
@@ -3727,8 +4427,12 @@ async function handle(req, res, db) {
     // 手动运行不再按「同一天只允许一次」拦截：每次生成独立槽位，重复跑仍归入同一周期文件夹。
     const stamp = routineSchedule.isoLocal(new Date()).slice(11).replace(/:/g, '') + '-' + Date.now().toString(36).slice(-4)
     const slot = `manual-${stamp}`
+    const folderPath = routineChildFolder(s, runDate, routine)
+    const periodLabel = path.basename(folderPath) || routinePeriodLabel(s, routine, runDate)
     if (!apply) return send(res, 200, { ok: true, dry_run: true, applied: false,
-      run_date: runDate, slot, note: '确认时传 dry_run:false；会立即建当天子任务并跑工具；同一天可重复运行' })
+      run_date: runDate, slot, period_label: periodLabel,
+      folder_path: folderPath,
+      note: '确认时传 dry_run:false；会立即建当天子任务并跑工具；同一天可重复运行' })
     routineRunNow(s, routine, runDate, { slot, force: true, params: body.params })
       .then(r => send(res, 200, { ok: true, dry_run: false, applied: true, ...r }))
       .catch(e => send(res, 500, { ok: false, reason: e.message }))
@@ -3851,7 +4555,7 @@ async function handle(req, res, db) {
         || (lastRec ? ledger.rootFromPath(app, lastRec.ledger_path) : '')
       const out = dbx.tx(db, () => {
         for (const t of ['task_phases', 'check_items', 'delivery_targets', 'task_colleges',
-          'task_pitfalls', 'news_posts', 'attachments', 'task_folders', 'file_refs', 'archive_records']) {
+          'task_pitfalls', 'news_posts', 'attachments', 'task_folders', 'file_refs', 'file_ignores', 'archive_records']) {
           db.prepare(`DELETE FROM ${t} WHERE task_id=?`).run(id)
         }
         // task_links 没有 task_id 列，只有 from/to
@@ -3969,8 +4673,18 @@ const server = http.createServer((req, res) => {
 })
 let routineTimer = null
 
-server.listen(app.port, app.host, () => {
+const listenHost = app.lan ? '0.0.0.0' : app.host
+server.listen(app.port, listenHost, () => {
   console.log(`[workbench] http://${app.host}:${app.port}/`)
+  if (app.lan) {
+    const lan = Object.values(require('node:os').networkInterfaces()).flat()
+      .filter((n) => n && n.family === 'IPv4' && !n.internal).map((n) => n.address)
+    if (lan.length) {
+      console.log(`[workbench] 局域网（手机/平板同 WiFi 可直接打开）:`)
+      for (const ip of lan) console.log(`[workbench]   http://${ip}:${app.port}/`)
+    }
+    console.log('[workbench] 关闭局域网访问：config/app.json 里把 lan 改成 false 并重启')
+  }
   if (!process.argv.includes('--check') && !process.env.WORKBENCH_DISABLE_SCHEDULER) {
     let busy = false
     const tick = async () => {

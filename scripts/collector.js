@@ -286,4 +286,3 @@ main()
     console.error(`✗ ${err.stack || err.message}`)
     process.exit(1)
   })
-

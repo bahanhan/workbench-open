@@ -27,6 +27,7 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
+const { spawnSync } = require('node:child_process');
 
 const { readSheetRows } = require('../xlsx-reader');
 const { writeXlsx } = require('../xlsx-writer');
@@ -261,6 +262,50 @@ function isBlankRow(row) {
   return countNonEmpty(row) === 0;
 }
 
+/** 找「序号」列的下标；先精确匹配，再兼容「序号（必填）」这类表头。 */
+function findSequenceColumn(colIndex) {
+  if (!colIndex || typeof colIndex.get !== 'function') return undefined;
+  if (colIndex.has('序号')) return colIndex.get('序号');
+  for (const [key, idx] of colIndex) {
+    if (/^序号(?:[（(\[【].*)?$/.test(key)) return idx;
+  }
+  return undefined;
+}
+
+/**
+ * 是否是「只有序号、其余全空」的占位行。
+ *
+ * 保守规则（只处理最确定的情况，避免把真实数据误删）：
+ *   · 整行非空单元格必须**恰好 1 个**；
+ *   · 这个非空格必须落在「序号」列；
+ *   · 序号值是阿拉伯数字（可带小数点，兼容 Excel 把整数读成 1.0）。
+ *
+ * 因此「序号 + 姓名」「序号 + 学号」「只有姓名没有序号」等都不会被跳过。
+ *
+ * @param {unknown[]} row
+ * @param {Map<string,number>} colIndex
+ * @returns {boolean}
+ */
+function isSequenceOnlyRow(row, colIndex) {
+  if (!Array.isArray(row)) return false
+  const seqIdx = findSequenceColumn(colIndex)
+  if (seqIdx === undefined) return false
+
+  let nonEmpty = 0
+  let onlyIdx = -1
+  for (let i = 0; i < row.length; i++) {
+    if (toText(row[i]) !== '') {
+      nonEmpty++
+      onlyIdx = i
+      if (nonEmpty > 1) return false
+    }
+  }
+  if (nonEmpty !== 1 || onlyIdx !== seqIdx) return false
+
+  const text = toText(row[seqIdx])
+  return /^\d+(?:\.\d+)?$/.test(text)
+}
+
 /**
  * 建立「归一化列名 -> 列下标」的映射，重复列名取第一次出现。
  * @param {unknown[]} header
@@ -294,10 +339,18 @@ const SIGNATURE_WORDS = [
 ];
 
 /**
+ * 「盖章/签字」专用词（比 SIGNATURE_WORDS 窄：不含"日期/时间/意见"那些表头里也常见的词）。
+ * 只用于 checkHeaderRowChoice「这一行像不像盖章/签字栏」的判断，避免把带"离校时间"列的真表头误判。
+ */
+const SIG_LABEL_RE = /盖章|签字|签名|签章|公章/;
+
+/**
  * 单个单元格像不像签名栏文案（用于把签名文字从列名里剔掉）。
  *
- * 与 isSignatureRow 的区别：这个只看一格，所以门槛更低 ——
- * 只要这一格含签名类关键词就算。用在"表头里混进签名"这种补救场景。
+ * ⚠️ 只认「盖章/签字」这类强签名文案，或整格就是「负责人 / 审核人 / 填表人：___」这种纯签批称谓。
+ *    不能沿用 SIGNATURE_WORDS 的宽口径：它还含"时间/日期/年月日/意见"等词，
+ *    而真表头里恰恰常有「预计春节前离校时间（年月日）」这种列，
+ *    宽口径会把整列当签名文字剔掉，汇总时该列全部变空（2026-12-24 寒假留校表实测踩到）。
  *
  * @param {unknown} cell
  * @returns {boolean}
@@ -305,7 +358,9 @@ const SIGNATURE_WORDS = [
 function looksLikeSignatureLabel(cell) {
   const c = normalizeHeader(cell);
   if (!c) return false;
-  return SIGNATURE_WORDS.some((w) => c.includes(normalizeHeader(w)));
+  if (SIG_LABEL_RE.test(c)) return true;
+  const core = c.replace(/[：:＿_\s\-—（）()]/g, '');
+  return /^(学院|部门|单位|院系|分管|主管)?(负责人|审核人|审批人|批准人|经办人|填表人|填报人|制表人|责任人|管理员|申请人)$/.test(core);
 }
 
 /**
@@ -390,7 +445,7 @@ function detectTitleRows(rows, headerIdx) {
  *  ① **尾部连续**（首选）：从最后一行往上走，跳过尾部空行，收集连续的签名行，
  *     遇到第一行"不像签名"的就停。这是最常见也最可靠的形状。
  *
- *  ② **尾部窗口**（兜底）：有些表在签名行下面还有零星内容（比如示例E学院那份
+ *  ② **尾部窗口**（兜底）：有些表在签名行下面还有零星内容（比如光电学院那份
  *     签名下面还跟着"日期："占位、或者末尾有说明性文字），导致 ① 直接断掉。
  *     这时在**表格后 1/3 区域**里找签名行，但要求：
  *       · 命中行必须落在数据区的后段（不能是表头附近）；
@@ -439,6 +494,116 @@ function errText(err) {
   if (!err) return 'unknown error';
   return err.message ? `${err.name || 'Error'}: ${err.message}` : String(err);
 }
+
+/** 读取样表布局，供「按样表保留格式」使用。 */
+function inspectSampleLayout(samplePath, { headerSpec, titleSpec, signSpec }) {
+  try {
+    const rows = readSheetRows(samplePath)
+    const resolved = resolveHeaderRow(rows, { spec: headerSpec })
+    const headerIdx = resolved.index
+    if (headerIdx < 0) return null
+
+    const titleIdxs = (titleSpec === 'auto'
+      ? detectTitleRows(rows, headerIdx)
+      : titleSpec.map((n) => n - 1)
+    ).filter((i) => i >= 0 && i < headerIdx && !isBlankRow(rows[i]))
+
+    const signIdxs = (signSpec === 'auto'
+      ? detectSignatureRows(rows, headerIdx)
+      : signSpec.map((n) => n - 1)
+    ).filter((i) => i > headerIdx && i < rows.length)
+
+    // 没有签名栏时，若最后一行是“注：/说明：”这类说明文字，把它当作受保护的表尾，
+    // 数据插在它前面，避免把样表底部的备注一起删掉（三助样表就是这种结构）。
+    let footerIdx = signIdxs.length ? signIdxs[0] : rows.length
+    if (!signIdxs.length) {
+      for (let i = rows.length - 1; i > headerIdx; i--) {
+        const text = (rows[i] || []).map(toText).filter(Boolean).join(' ')
+        if (/^(注|说明|备注)\s*[：:]/.test(text)) {
+          footerIdx = i
+          break
+        }
+      }
+    }
+
+    return {
+      rows,
+      headerRow: headerIdx + 1,
+      titleRows: titleIdxs.map((i) => i + 1),
+      signatureRows: signIdxs.map((i) => i + 1),
+      footerStartRow: Math.max(headerIdx + 2, footerIdx + 1), // 1 基，且至少留出表头下一行
+      sampleDataCount: Math.max(0, footerIdx - (headerIdx + 1)),
+      sampleWidth: Math.max(1, ...rows.map((r) => (Array.isArray(r) ? r.length : 0))),
+    }
+  } catch {
+    return null
+  }
+}
+
+/** 工作表名去重：同名时加 `_2`、`_3`，并保证 ≤31 字符。 */
+function uniqueSheetName(base, usedNames) {
+  let name = safeSheetName(base)
+  if (usedNames.has(name)) {
+    let n = 2
+    while (usedNames.has(`${name.slice(0, 28)}_${n}`)) n++
+    name = `${name.slice(0, 28)}_${n}`
+  }
+  usedNames.add(name)
+  return name
+}
+
+/**
+ * 调 PowerShell + Excel COM 生成“带格式”的汇总工作簿。
+ *
+ * 做法：
+ *   · 汇总 sheet 直接复制样表 sheet，保留标题/表头/签名栏/备注/列宽/合并/打印设置；
+ *     只在表头下方插入数据行，并把数据行套用样表数据行的格式。
+ *   · 每个来源文件复制其第一张工作表到输出簿，保留原文件的字体、边框、底色、
+ *     合并单元格、行高列宽等；.xls 也由 Excel 直接打开复制，不经过“内容重写”。
+ *
+ * 失败时返回 ok:false，由调用方退回原来的纯内容写出，不阻断汇总。
+ */
+function writeWithSampleFormat(opts) {
+  const manifestPath = path.join(
+    __dirname, '..', '..', '.cache', 'aggregate',
+    `manifest-${process.pid}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}.json`,
+  )
+  const resultPath = manifestPath.replace(/\.json$/, '.result.json')
+  const scriptPath = path.join(__dirname, '..', '..', 'tools', 'aggregate-preserve-format.ps1')
+
+  try {
+    if (!fs.existsSync(scriptPath)) {
+      return { ok: false, error: `找不到格式保留脚本：${scriptPath}` }
+    }
+    fs.mkdirSync(path.dirname(manifestPath), { recursive: true })
+    fs.writeFileSync(manifestPath, JSON.stringify(opts, null, 2), 'utf8')
+
+    const r = spawnSync('powershell.exe', [
+      '-NoProfile', '-NonInteractive', '-STA', '-ExecutionPolicy', 'Bypass',
+      '-File', scriptPath,
+      '-ManifestPath', manifestPath,
+      '-ResultPath', resultPath,
+    ], { windowsHide: true, timeout: 120000, encoding: 'utf8' })
+
+    if (r.error) return { ok: false, error: `启动 Excel 格式保留失败：${r.error.message}` }
+    if (!fs.existsSync(resultPath)) {
+      return {
+        ok: false,
+        error: `Excel 格式保留未返回结果（exit ${r.status}）：${(r.stderr || r.stdout || '').slice(0, 300)}`,
+      }
+    }
+    const raw = fs.readFileSync(resultPath, 'utf8').replace(/^\uFEFF/, '')
+    const result = JSON.parse(raw)
+    if (!result.ok) return { ok: false, error: result.error || 'Excel 格式保留失败', warnings: result.warnings || [] }
+    return result
+  } catch (err) {
+    return { ok: false, error: errText(err) }
+  } finally {
+    try { fs.rmSync(manifestPath, { force: true }) } catch { /* ignore */ }
+    try { fs.rmSync(resultPath, { force: true }) } catch { /* ignore */ }
+  }
+}
+
 
 // ---------------------------------------------------------------------------
 // 主流程
@@ -607,7 +772,21 @@ function mergeSubmissions(options) {
     const bodyEndExclusive = rows.length; // 签名栏之前的数据边界
     let signIdxs = [];
     if (explicitSign) {
-      signIdxs = explicitSign.filter((i) => i >= 0 && i < rows.length && i > headerIdx);
+      // 任务里钉死的签名行是按样表定的，但各学院交回的数据行数不同：
+      // 同一个行号在别人表里可能还是数据行（实测 9/10 行被误当签名，整段数据被切掉）。
+      // 所以只有这些行确实“像签名栏”时才采信，否则退回自动识别。
+      const explicitLooksLikeSignature = explicitSign.length > 0 && explicitSign.every(
+        (i) => i > headerIdx && i < rows.length && isSignatureRow(rows[i])
+      )
+      if (explicitLooksLikeSignature) {
+        signIdxs = explicitSign.filter((i) => i >= 0 && i < rows.length && i > headerIdx)
+      } else {
+        signIdxs = detectSignatureRows(rows, headerIdx)
+        warnings.push(
+          `${college || `#${i + 1}`}（${filePath}）设定的签名行（第 ${explicitSign.map((x) => x + 1).join('、')} 行）` +
+          `不像签名栏，已按文件实际结构自动识别为第 ${signIdxs.map((x) => x + 1).join('、') || '（无）'} 行。`
+        )
+      }
     } else {
       signIdxs = detectSignatureRows(rows, headerIdx);
     }
@@ -615,7 +794,14 @@ function mergeSubmissions(options) {
 
     const dataRows = rows
       .slice(headerIdx + 1, firstSign)
-      .filter((r) => !isBlankRow(r));
+      .filter((r) => {
+        if (isBlankRow(r)) return false
+        if (isSequenceOnlyRow(r, colIndex)) {
+          record.skippedPlaceholderRows = (record.skippedPlaceholderRows || 0) + 1
+          return false
+        }
+        return true
+      })
 
     // 记录识别结果，界面和日志里能看见"到底切掉了哪几行"
     record.titleRows = titleIdxs.map((i) => i + 1);
@@ -665,6 +851,11 @@ function mergeSubmissions(options) {
     record.rowCount = dataRows.length;
     record.matchedColumns = matched;
     record.missingColumns = missing;
+    if (record.skippedPlaceholderRows) {
+      warnings.push(
+        `${college || `#${i + 1}`}（${filePath}）跳过 ${record.skippedPlaceholderRows} 个只有序号、其余为空的行。`
+      )
+    }
     perFile.push(record);
 
     parsed.push({
@@ -722,6 +913,7 @@ function mergeSubmissions(options) {
   const titleRowsOut = [];
   let headerRowOut = 0;
   const footerRowsOut = [];
+  let bestTitleLines = [];
 
   // 4.0 标题行：**只出现一次**，放在最上面。
   //     各学院可能只有个别交了带标题的版本，取"最长的那一组"当代表；
@@ -731,6 +923,7 @@ function mergeSubmissions(options) {
     for (const p of parsed) {
       if (p.titleText && p.titleText.length > best.length) best = p.titleText;
     }
+    bestTitleLines = best;
     for (const line of best) {
       outRows.push([line]);
       titleRowsOut.push(outRows.length); // 1 基
@@ -781,42 +974,113 @@ function mergeSubmissions(options) {
 
   // --- 5. 写出 -------------------------------------------------------------
   let ok = true;
+  let usedNativeFormat = false;
+  let nativeLayout = null;
+  let nativeSheets = null;
   const collegeSheets = [];
+  const fallbackCollegeSheets = [];
+
+  // 每个来源文件单独一张“原表”sheet，保留它自己的格式；同一学院多份时
+  // 命名为「学院」「学院_2」，不再把多份内容拼成一张无格式的新表。
+  {
+    const usedNames = new Set([SHEET_NAME]);
+    for (const p of parsed) {
+      const name = uniqueSheetName(p.college, usedNames);
+      collegeSheets.push({ name, filePath: p.filePath, fallbackRows: p.rawRows });
+      fallbackCollegeSheets.push({ name, rows: p.rawRows, files: [p.filePath] });
+    }
+  }
+
+  const dataRowsOut = outRows.slice(headerRowOut, headerRowOut + rowCount)
+  const sampleLayout = inspectSampleLayout(samplePath, {
+    headerSpec: specRaw,
+    titleSpec,
+    signSpec,
+  })
+
   try {
     if (!outputPath) throw new Error('未提供 outputPath');
     // 输出目录不存在时自动创建（例如 .../collector/output/）。
     fs.mkdirSync(path.dirname(path.resolve(outputPath)), { recursive: true });
-    // 汇总 sheet + 每个学院一张“原表复制”sheet：
-    //   · sheet 名只取来源学院，不取源文件名；
-    //   · 内容直接放源文件读出来的原始行（标题/表头/数据/签名都保留），
-    //     不按基准列重排、不裁标题，方便在同一个工作簿里直接改学院原表。
-    //   · 同一学院如果交了多份，按文件顺序拼接，中间空一行；通常一院一份。
-    const collegeRaw = new Map();
-    for (const p of parsed) {
-      if (!collegeRaw.has(p.college)) collegeRaw.set(p.college, []);
-      collegeRaw.get(p.college).push({ filePath: p.filePath, rows: p.rawRows });
-    }
-    const usedNames = new Set([SHEET_NAME]);
-    for (const [college, blocks] of collegeRaw) {
-      const raw = [];
-      for (const b of blocks) {
-        if (raw.length) raw.push([]);
-        for (const r of b.rows) raw.push(r);
+
+    let formatWarning = null;
+    if (sampleLayout && fs.existsSync(samplePath) && dataRowsOut.length >= 0) {
+      const native = writeWithSampleFormat({
+        samplePath,
+        outputPath,
+        summarySheetName: SHEET_NAME,
+        includeCollegeColumn,
+        keepTitle,
+        keepSignature,
+        sampleHeaderRow: sampleLayout.headerRow,
+        sampleFooterStartRow: sampleLayout.footerStartRow,
+        sampleTitleRows: sampleLayout.titleRows,
+        sampleSignatureRows: sampleLayout.signatureRows,
+        summaryTitleText: keepTitle ? (bestTitleLines[0] || '') : '',
+        headerValues: finalHeader,
+        dataRows: dataRowsOut,
+        collegeSheets: collegeSheets.map((s) => ({
+          name: s.name,
+          filePath: s.filePath,
+          fallbackRows: s.fallbackRows,
+        })),
+      })
+      if (native.ok && fs.existsSync(outputPath)) {
+        usedNativeFormat = true
+        nativeLayout = native.layout || null
+        nativeSheets = native.sheets || null
+        if (Array.isArray(native.warnings)) warnings.push(...native.warnings)
+      } else {
+        formatWarning = native.error || 'Excel 返回失败'
       }
-      let name = safeSheetName(college);
-      if (usedNames.has(name)) {
-        let n = 2;
-        while (usedNames.has(`${name.slice(0, 28)}_${n}`)) n++;
-        name = `${name.slice(0, 28)}_${n}`;
-      }
-      usedNames.add(name);
-      collegeSheets.push({ name, rows: raw, files: blocks.map(b => b.filePath) });
+    } else {
+      formatWarning = '样表布局不可用或样表文件不存在'
     }
-    writeXlsx(outputPath, [{ name: SHEET_NAME, rows: outRows }].concat(collegeSheets));
+
+    if (!usedNativeFormat) {
+      if (formatWarning) {
+        warnings.push(`格式保留未生效，已退回纯内容汇总：${formatWarning}`)
+      }
+      // 兜底：零依赖写出（内容正确、但不保留样式）。只在 Excel 不可用时使用。
+      writeXlsx(outputPath, [{ name: SHEET_NAME, rows: outRows }].concat(fallbackCollegeSheets));
+    }
   } catch (err) {
     ok = false;
     warnings.push(`写出失败：${errText(err)}`);
   }
+
+  // 原生格式模式下，标题/表头/签名栏的行号以样表复制后的实际位置为准；
+  // 数据插入/删除后，签名栏会整体上下移动。
+  let titleRowsOutFinal = titleRowsOut
+  let headerRowOutFinal = headerRowOut
+  let footerRowsOutFinal = footerRowsOut
+  if (usedNativeFormat && sampleLayout) {
+    const shift = dataRowsOut.length - sampleLayout.sampleDataCount
+    titleRowsOutFinal = sampleLayout.titleRows
+    headerRowOutFinal = sampleLayout.headerRow
+    footerRowsOutFinal = keepSignature
+      ? sampleLayout.signatureRows.map((r) => r + shift)
+      : []
+    if (nativeLayout && Array.isArray(nativeLayout.titleRows)) titleRowsOutFinal = nativeLayout.titleRows
+    if (nativeLayout && Number(nativeLayout.headerRow) > 0) headerRowOutFinal = Number(nativeLayout.headerRow)
+    if (nativeLayout && Array.isArray(nativeLayout.footerRows)) footerRowsOutFinal = nativeLayout.footerRows
+  }
+
+  const resultCollegeSheets = (usedNativeFormat && Array.isArray(nativeSheets))
+    ? nativeSheets.map((s) => ({
+      name: s.name,
+      rowCount: Number(s.rowCount) || 0,
+      files: 1,
+      copied: s.copied !== false,
+      error: s.error || null,
+    }))
+    : collegeSheets.map((s) => ({
+      name: s.name,
+      rowCount: s.fallbackRows.length,
+      files: 1,
+      copied: false,
+      error: null,
+    }))
 
   return {
     ok,
@@ -824,11 +1088,12 @@ function mergeSubmissions(options) {
     header: finalHeader,
     rowCount,
     // 汇总稿里各区块实际落在第几行（1 基），界面显示用
-    titleRowsOut,
-    headerRowOut,
-    footerRowsOut,
+    titleRowsOut: titleRowsOutFinal,
+    headerRowOut: headerRowOutFinal,
+    footerRowsOut: footerRowsOutFinal,
     perFile,
-    collegeSheets: collegeSheets.map(s => ({ name: s.name, rowCount: s.rows.length, files: s.files.length })),
+    collegeSheets: resultCollegeSheets,
+    preservedFormat: usedNativeFormat,
     warnings,
   };
 }
@@ -838,6 +1103,50 @@ function safeSheetName(name) {
   const raw = toText(name) || '未命名学院';
   const clean = raw.replace(/[\[\]:*?\/\\]/g, '_').replace(/^\s+|\s+$/g, '');
   return (clean || '未命名学院').slice(0, 31);
+}
+
+/**
+ * 校验钉下来的「表头行」像不像表头（只查显式指定的具体行号；自动识别不在此列）。
+ *
+ * 事故（2026-12-24）：寒假留校统计的样表第 2 行是「学院盖章：… 学院负责人签字：…」，
+ * 任务把表头行钉成了第 2 行 → 任务基准列名变成两个签名标签，
+ * 三个学院交回的表都因为「表头对不上」认领不了，全部掉进待确认。
+ *
+ * 判「不像表头」两条：
+ *   ① 整行像盖章/签字栏：含 盖章/签字/签名/签章/公章 的格子占了多数（≥2 格，或占一半以上）；
+ *   ② 格子数明显偏少：不到前 10 行里最多那行的 60%（典型的"只填了两格的盖章行"）。
+ *
+ * @param {unknown[][]} rows 样表整表
+ * @param {number|'auto'} spec 想钉的表头行（0 基）或 'auto'
+ * @returns {{ok:boolean,row:number|null,cells:number,suggestedRow:number|null,message:string}}
+ */
+function checkHeaderRowChoice(rows, spec) {
+  const okRes = { ok: true, row: null, cells: 0, suggestedRow: null, message: '' }
+  if (typeof spec !== 'number' || !Array.isArray(rows) || !rows.length) return okRes
+  if (spec < 0 || spec >= rows.length) return okRes // 越界交给 resolveHeaderRow 降级/报错
+  const row = Array.isArray(rows[spec]) ? rows[spec] : []
+  const labels = row.map(toText).filter(Boolean)
+  const cells = countNonEmpty(row)
+  const bestIdx = locateHeaderRow(rows, HEADER_MIN_CELLS)
+  const sug = bestIdx === spec ? -1 : bestIdx
+  const sigHits = labels.filter((c) => SIG_LABEL_RE.test(c)).length
+  const sigLike = sigHits > 0 && (sigHits >= 2 || sigHits * 2 >= labels.length)
+  const bestCells = sug >= 0 ? countNonEmpty(rows[sug]) : 0
+  const tooThin = sug >= 0 && cells * 5 < bestCells * 3
+  if (!sigLike && !tooThin) return { ok: true, row: spec + 1, cells, suggestedRow: null, message: '' }
+
+  const sample = labels.slice(0, 3).join('、')
+  const what = sigLike ? '像是盖章/签字栏' : `只有 ${cells} 列非空`
+  const advice = sug >= 0
+    ? `自动识别到第 ${sug + 1} 行有 ${bestCells} 列，更像表头`
+    : '自动识别也没找到更合适的行，请核对样表'
+  return {
+    ok: false,
+    row: spec + 1,
+    cells,
+    suggestedRow: sug >= 0 ? sug + 1 : null,
+    message: `第 ${spec + 1} 行${what}（${sample || '空'}），不像表头；${advice}。`,
+  }
 }
 
 module.exports = {
@@ -851,6 +1160,9 @@ module.exports = {
   detectTitleRows,
   detectSignatureRows,
   isSignatureRow,
+  looksLikeSignatureLabel,
+  isSequenceOnlyRow,
   previewHeaderRows,
+  checkHeaderRowChoice,
   SIGNATURE_WORDS,
 };
